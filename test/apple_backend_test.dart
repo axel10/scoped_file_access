@@ -387,5 +387,14 @@ void main() {
       expect(ok, isTrue);
       expect(hostApi.forceRefreshCalls, ['/var/mobile/song.flac']);
     });
+
+    test('fileExists(refreshOnMiss: true) refreshes scope on miss and skips when false', () async {
+      final missing = '/private/var/mobile/nonexistent_song.flac';
+      expect(await backend.fileExists(missing), isFalse);
+      expect(hostApi.forceRefreshCalls, isEmpty);
+
+      expect(await backend.fileExists(missing, refreshOnMiss: true), isFalse);
+      expect(hostApi.forceRefreshCalls, ['/var/mobile/nonexistent_song.flac']);
+    });
   });
 }

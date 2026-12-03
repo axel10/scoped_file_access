@@ -163,7 +163,7 @@ abstract class ScopedFileAccessBackend {
   /// `File(path).exists()`。用途是「这个位置有没有这个文件」（重名探测、
   /// 找 cover.jpg、判断选中的是不是单曲）。**要判断目录用 [directoryExists]**，
   /// 拿它测目录会一律返回 false。
-  Future<bool> fileExists(String path);
+  Future<bool> fileExists(String path, {bool refreshOnMiss = false});
 
   /// 路径是否存在**且是目录**。扫描根可用性、目录迁移等场景必须用它。
   Future<bool> directoryExists(String path);

@@ -380,8 +380,14 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   // ---------------------------------------------------------------------------
 
   @override
-  Future<bool> fileExists(String path) {
+  Future<bool> fileExists(String path, {bool refreshOnMiss = false}) async {
     final norm = normalizePath(path);
+    if (await withReadAccess(norm, posixExists)) {
+      return true;
+    }
+    if (!refreshOnMiss) return false;
+    final refreshed = await forceRefreshScope(norm);
+    if (!refreshed) return false;
     return withReadAccess(norm, posixExists);
   }
 

@@ -290,7 +290,7 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
-  Future<bool> fileExists(String path) async {
+  Future<bool> fileExists(String path, {bool refreshOnMiss = false}) async {
     if (_isContentUri(path)) {
       final info = await _safApi.statUri(path);
       return info != null && info.exists && !info.isDirectory;

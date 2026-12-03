@@ -173,7 +173,10 @@ abstract final class ScopedFileAccess {
   /// 判断用户选中的是不是单曲而非文件夹。
   ///
   /// **判断目录请用 [directoryExists]**，拿它测目录会一律假阴性。
-  static Future<bool> fileExists(String path) => backend.fileExists(path);
+  /// 当 [refreshOnMiss] 为 true 且首次探测为 false 时，会在需要持久化授权的
+  /// 平台（如 Apple）先刷新一次作用域再重试探测，避免后台回收导致假阴性。
+  static Future<bool> fileExists(String path, {bool refreshOnMiss = false}) =>
+      backend.fileExists(path, refreshOnMiss: refreshOnMiss);
 
   /// 路径是否存在**且是目录**。扫描根可用性、目录迁移等场景用这个。
   static Future<bool> directoryExists(String path) =>
