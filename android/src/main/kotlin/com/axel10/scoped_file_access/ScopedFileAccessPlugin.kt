@@ -20,9 +20,7 @@ import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.PluginRegistry
 import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -672,39 +670,23 @@ class ScopedFileAccessPlugin :
             }
     }
 
-    override fun hasMediaReadPermission(callback: (Result<Boolean>) -> Unit) {
-        val ctx = activity ?: context
-        if (ctx == null) {
-            callback(Result.success(false))
-            return
-        }
+    override suspend fun hasMediaReadPermission(): Boolean {
+        val ctx = activity ?: context ?: return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
-            callback(Result.success(true))
-            return
+            return true
         }
         val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_AUDIO
         } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
-        val granted = ContextCompat.checkSelfPermission(ctx, permission) == PackageManager.PERMISSION_GRANTED
-        callback(Result.success(granted))
+        return ContextCompat.checkSelfPermission(ctx, permission) == PackageManager.PERMISSION_GRANTED
     }
 
-    override fun requestWritePermissions(
-        urisOrPaths: List<String>,
-        callback: (Result<Map<String, String?>>) -> Unit,
-    ) {
-        if (urisOrPaths.isEmpty()) {
-            callback(Result.success(emptyMap()))
-            return
-        }
+    override suspend fun requestWritePermissions(urisOrPaths: List<String>): Map<String, String?> {
+        if (urisOrPaths.isEmpty()) return emptyMap()
         val currentActivity = activity
-        val ctx = currentActivity ?: context
-        if (ctx == null) {
-            callback(Result.success(urisOrPaths.associateWith { null }))
-            return
-        }
+        val ctx = currentActivity ?: context ?: return urisOrPaths.associateWith { null }
 
         val results = LinkedHashMap<String, String?>()
         val pendingUris = ArrayList<Uri>()
@@ -743,20 +725,22 @@ class ScopedFileAccessPlugin :
                     results[input] = fallback
                 }
             }
-            callback(Result.success(results))
-            return
+            return results
         }
+        // 上面的判空让 currentActivity 在这里是智能转换后的非空类型：
+        // 没有 Activity 时无法弹系统写权限对话框，只能走 fallback。
+        val hostActivity = currentActivity
 
-        try {
+        val granted = try {
             val distinctUris = pendingUris.distinct()
             val pendingIntent = MediaStore.createWriteRequest(ctx.contentResolver, distinctUris)
             pendingWritePermissionContinuation?.takeIf { it.isActive }?.resume(false)
-            val mainScope = CoroutineScope(Dispatchers.Main)
-            mainScope.launch {
-                val granted = suspendCancellableCoroutine<Boolean> { cont ->
+            // startIntentSenderForResult 必须在主线程发起。
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine<Boolean> { cont ->
                     pendingWritePermissionContinuation = cont
                     try {
-                        currentActivity.startIntentSenderForResult(
+                        hostActivity.startIntentSenderForResult(
                             pendingIntent.intentSender,
                             REQUEST_MEDIA_WRITE_PERMISSION,
                             null,
@@ -771,21 +755,17 @@ class ScopedFileAccessPlugin :
                         }
                     }
                 }
-                for ((uri, inputs) in uriToInputs) {
-                    for (input in inputs) {
-                        results[input] = if (granted) uri.toString() else null
-                    }
-                }
-                callback(Result.success(results))
             }
         } catch (_: Exception) {
-            for (inputs in uriToInputs.values) {
-                for (input in inputs) {
-                    results[input] = null
-                }
-            }
-            callback(Result.success(results))
+            false
         }
+
+        for ((uri, inputs) in uriToInputs) {
+            for (input in inputs) {
+                results[input] = if (granted) uri.toString() else null
+            }
+        }
+        return results
     }
 
     private fun resolveMediaStoreAudioUri(ctx: Context, filePath: String): Uri? {
