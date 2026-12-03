@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -36,11 +37,13 @@ class ScopedFileAccessPlugin :
     FlutterPlugin,
     ActivityAware,
     PluginRegistry.ActivityResultListener,
+    PluginRegistry.RequestPermissionsResultListener,
     AndroidSafHostApi {
 
     companion object {
         private const val REQUEST_PICK_DIRECTORY = 42119
         private const val REQUEST_MEDIA_WRITE_PERMISSION = 42120
+        private const val REQUEST_MEDIA_READ_PERMISSION = 42121
         private const val MAX_LIST_FILES_LIMIT = 50000
     }
 
@@ -49,6 +52,7 @@ class ScopedFileAccessPlugin :
     private var activityBinding: ActivityPluginBinding? = null
     private var pendingDirectoryContinuation: CancellableContinuation<AndroidSafDirectoryPickResult?>? = null
     private var pendingWritePermissionContinuation: CancellableContinuation<Boolean>? = null
+    private var pendingReadPermissionContinuation: CancellableContinuation<Boolean>? = null
     private val activeReadStreams = ConcurrentHashMap<String, InputStream>()
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -67,10 +71,12 @@ class ScopedFileAccessPlugin :
         activity = binding.activity
         activityBinding = binding
         binding.addActivityResultListener(this)
+        binding.addRequestPermissionsResultListener(this)
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
         activityBinding?.removeActivityResultListener(this)
+        activityBinding?.removeRequestPermissionsResultListener(this)
         activityBinding = null
         activity = null
     }
@@ -79,12 +85,34 @@ class ScopedFileAccessPlugin :
         activity = binding.activity
         activityBinding = binding
         binding.addActivityResultListener(this)
+        binding.addRequestPermissionsResultListener(this)
     }
 
     override fun onDetachedFromActivity() {
         activityBinding?.removeActivityResultListener(this)
+        activityBinding?.removeRequestPermissionsResultListener(this)
         activityBinding = null
         activity = null
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ): Boolean {
+        if (requestCode != REQUEST_MEDIA_READ_PERMISSION) {
+            return false
+        }
+        // 无论结果如何都要回传，永久拒绝（grantResults 为空或全 deny）时返回 false，
+        // 由 Dart 侧决定是否引导用户去系统设置，插件不抛异常。
+        val continuation = pendingReadPermissionContinuation
+        pendingReadPermissionContinuation = null
+        if (continuation != null && continuation.isActive) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+            continuation.resume(granted)
+        }
+        return true
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
@@ -675,12 +703,46 @@ class ScopedFileAccessPlugin :
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
             return true
         }
-        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        return ContextCompat.checkSelfPermission(ctx, mediaReadPermission()) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    // SDK 版本阶梯只存在于这一处：Android 13+ 用 READ_MEDIA_AUDIO，
+    // 以下用 READ_EXTERNAL_STORAGE。调用方不需要知道这一区别。
+    //
+    // 注意 Android 13+ 授予的是「媒体库可见性」，不代表外部存储可被
+    // dart:io 直接读取，拿 SAF 授权仍然是访问目录内文件的唯一途径。
+    private fun mediaReadPermission(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_AUDIO
         } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
-        return ContextCompat.checkSelfPermission(ctx, permission) == PackageManager.PERMISSION_GRANTED
+
+    override suspend fun requestMediaReadPermission(): Boolean {
+        // 已经可用时不弹窗：包含 MANAGE_EXTERNAL_STORAGE 已授权的情况。
+        if (hasMediaReadPermission()) return true
+        val currentActivity = activity ?: return false
+        return withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine { cont ->
+                pendingReadPermissionContinuation?.takeIf { it.isActive }?.resume(false)
+                pendingReadPermissionContinuation = cont
+                cont.invokeOnCancellation { pendingReadPermissionContinuation = null }
+                try {
+                    ActivityCompat.requestPermissions(
+                        currentActivity,
+                        arrayOf(mediaReadPermission()),
+                        REQUEST_MEDIA_READ_PERMISSION,
+                    )
+                } catch (_: Exception) {
+                    // 没有 Activity / 系统拒绝受理时不要挂死协程。
+                    if (cont.isActive) {
+                        pendingReadPermissionContinuation = null
+                        cont.resume(false)
+                    }
+                }
+            }
+        }
     }
 
     override suspend fun requestWritePermissions(urisOrPaths: List<String>): Map<String, String?> {

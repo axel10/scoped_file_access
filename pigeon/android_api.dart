@@ -164,6 +164,15 @@ abstract class AndroidSafHostApi {
   @async
   bool hasMediaReadPermission();
 
+  /// 申请媒体库读权限，返回最终是否已授权（含用户拒绝/永久拒绝时为 false，
+  /// 不抛异常）。SDK 版本阶梯（33+ READ_MEDIA_AUDIO / 以下
+  /// READ_EXTERNAL_STORAGE）由 Kotlin 侧决定，Dart 侧不需要知道。
+  ///
+  /// 注意：Android 13+ 授予的是「媒体库可见性」，不等于文件系统全盘可读，
+  /// 拿到 true 也不能绕过 SAF 直接 dart:io 访问外部存储。
+  @async
+  bool requestMediaReadPermission();
+
   @async
   Map<String, String?> requestWritePermissions(List<String> urisOrPaths);
 }

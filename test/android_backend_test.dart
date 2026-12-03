@@ -25,6 +25,21 @@ class _FakeAndroidSafHostApi extends AndroidSafHostApi {
   final Map<String, (Uint8List data, int offset)> activeStreams = {};
   final List<String> ops = [];
 
+  /// 媒体读权限的假状态：request 时按 [grantOnRequest] 决定是否授予。
+  bool mediaReadGranted = false;
+  bool grantOnRequest = true;
+  int mediaReadRequestCount = 0;
+
+  @override
+  Future<bool> hasMediaReadPermission() async => mediaReadGranted;
+
+  @override
+  Future<bool> requestMediaReadPermission() async {
+    mediaReadRequestCount++;
+    mediaReadGranted = grantOnRequest;
+    return mediaReadGranted;
+  }
+
   @override
   Future<AndroidSafDirectoryPickResult?> pickDirectory({
     String? initialPath,
@@ -314,6 +329,48 @@ void main() {
       expect(utf8.decode(safApi.filesByUri[contentUri]!), 'lrc');
       expect(await backend.delete(contentUri), isTrue);
       expect(safApi.filesByUri.containsKey(contentUri), isFalse);
+    });
+  });
+
+  group('AndroidScopedFileAccessBackend.requestMediaReadPermission', () {
+    late _FakeAndroidSafHostApi safApi;
+    late AndroidScopedFileAccessBackend backend;
+
+    setUp(() {
+      safApi = _FakeAndroidSafHostApi();
+      backend = AndroidScopedFileAccessBackend(
+        safApi: safApi,
+        grantStore: AndroidSafGrantStore(storage: _InMemoryGrantStorage()),
+      );
+    });
+
+    test('已授权时不触发系统申请，直接返回 true', () async {
+      safApi.mediaReadGranted = true;
+
+      expect(await backend.requestMediaReadPermission(), isTrue);
+      expect(safApi.mediaReadRequestCount, 0);
+    });
+
+    test('未授权时走系统申请，并把授权结果写入缓存', () async {
+      safApi
+        ..mediaReadGranted = false
+        ..grantOnRequest = true;
+
+      expect(await backend.requestMediaReadPermission(), isTrue);
+      expect(safApi.mediaReadRequestCount, 1);
+      // 缓存命中：紧接着的查询不应再次弹窗
+      expect(await backend.hasMediaReadPermission(), isTrue);
+      expect(safApi.mediaReadRequestCount, 1);
+    });
+
+    test('用户拒绝时返回 false，不抛异常', () async {
+      safApi
+        ..mediaReadGranted = false
+        ..grantOnRequest = false;
+
+      expect(await backend.requestMediaReadPermission(), isFalse);
+      expect(safApi.mediaReadRequestCount, 1);
+      expect(await backend.hasMediaReadPermission(), isFalse);
     });
   });
 }

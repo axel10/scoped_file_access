@@ -112,6 +112,12 @@ abstract class ScopedFileAccessBackend {
 
   Future<bool> canWrite(String path) => canAccess(path);
 
+  /// 申请媒体库读权限，返回最终是否已授权。
+  ///
+  /// 默认实现（桌面 / Apple）没有「媒体库读权限」这个概念，直接返回当前
+  /// 查询结果，调用方可以无条件调用而不需要判平台。
+  Future<bool> requestMediaReadPermission() => hasMediaReadPermission();
+
   Future<bool> hasMediaReadPermission({bool forceRefresh = false}) async =>
       true;
 

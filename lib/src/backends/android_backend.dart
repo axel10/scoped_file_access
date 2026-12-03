@@ -27,6 +27,21 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
   static const Duration _mediaPermissionCacheTtl = Duration(seconds: 10);
 
   @override
+  Future<bool> requestMediaReadPermission() async {
+    // 已授权时直接返回，不弹窗；MANAGE_EXTERNAL_STORAGE 已授予的情况也算已授权。
+    if (await hasMediaReadPermission(forceRefresh: true)) return true;
+    bool granted;
+    try {
+      granted = await _safApi.requestMediaReadPermission();
+    } catch (_) {
+      granted = false;
+    }
+    _cachedMediaReadPermission = granted;
+    _mediaPermissionCachedAt = DateTime.now();
+    return granted;
+  }
+
+  @override
   Future<bool> hasMediaReadPermission({bool forceRefresh = false}) async {
     final now = DateTime.now();
     if (!forceRefresh &&

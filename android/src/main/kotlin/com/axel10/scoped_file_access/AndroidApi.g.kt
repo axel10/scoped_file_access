@@ -445,6 +445,15 @@ interface AndroidSafHostApi {
   suspend fun readStreamChunk(streamId: String, maxBytes: Long): ByteArray?
   suspend fun closeReadStream(streamId: String)
   suspend fun hasMediaReadPermission(): Boolean
+  /**
+   * 申请媒体库读权限，返回最终是否已授权（含用户拒绝/永久拒绝时为 false，
+   * 不抛异常）。SDK 版本阶梯（33+ READ_MEDIA_AUDIO / 以下
+   * READ_EXTERNAL_STORAGE）由 Kotlin 侧决定，Dart 侧不需要知道。
+   *
+   * 注意：Android 13+ 授予的是「媒体库可见性」，不等于文件系统全盘可读，
+   * 拿到 true 也不能绕过 SAF 直接 dart:io 访问外部存储。
+   */
+  suspend fun requestMediaReadPermission(): Boolean
   suspend fun requestWritePermissions(urisOrPaths: List<String>): Map<String, String?>
 
   companion object {
@@ -846,6 +855,23 @@ interface AndroidSafHostApi {
             CoroutineScope(Dispatchers.Main).launch {
               val wrapped: List<Any?> = try {
                 listOf(api.hasMediaReadPermission())
+              } catch (exception: Throwable) {
+                AndroidApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.requestMediaReadPermission$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.requestMediaReadPermission())
               } catch (exception: Throwable) {
                 AndroidApiPigeonUtils.wrapError(exception)
               }

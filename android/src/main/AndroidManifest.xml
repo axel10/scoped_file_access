@@ -1,3 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
   package="com.axel10.scoped_file_access">
+
+  <!-- 插件自己声明它要申请的权限，宿主 app 不需要再关心申请哪几个、
+       以及哪个 Android 版本对应哪个权限（requestMediaReadPermission
+       的 SDK 阶梯在 ScopedFileAccessPlugin 里）。 -->
+  <uses-permission
+    android:name="android.permission.READ_EXTERNAL_STORAGE"
+    android:maxSdkVersion="32" />
+  <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+
 </manifest>

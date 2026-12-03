@@ -730,6 +730,30 @@ class AndroidSafHostApi {
     return pigeonVar_replyValue! as bool;
   }
 
+  /// 申请媒体库读权限，返回最终是否已授权（含用户拒绝/永久拒绝时为 false，
+  /// 不抛异常）。SDK 版本阶梯（33+ READ_MEDIA_AUDIO / 以下
+  /// READ_EXTERNAL_STORAGE）由 Kotlin 侧决定，Dart 侧不需要知道。
+  ///
+  /// 注意：Android 13+ 授予的是「媒体库可见性」，不等于文件系统全盘可读，
+  /// 拿到 true 也不能绕过 SAF 直接 dart:io 访问外部存储。
+  Future<bool> requestMediaReadPermission() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.requestMediaReadPermission$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as bool;
+  }
+
   Future<Map<String, String?>> requestWritePermissions(List<String> urisOrPaths) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.requestWritePermissions$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(

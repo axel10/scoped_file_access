@@ -130,6 +130,18 @@ abstract final class ScopedFileAccess {
   static Future<bool> hasMediaReadPermission({bool forceRefresh = false}) =>
       backend.hasMediaReadPermission(forceRefresh: forceRefresh);
 
+  /// 申请媒体库读权限，返回最终是否已授权（用户拒绝时返回 false，不抛异常）。
+  ///
+  /// 平台差异全部在插件内：Android 按 SDK 版本选择 READ_MEDIA_AUDIO /
+  /// READ_EXTERNAL_STORAGE 并发起系统弹窗；桌面与 Apple 没有这个概念，
+  /// 直接返回当前状态。调用方可以**无条件调用**，不需要判平台。
+  ///
+  /// 注意：Android 13+ 授予的是「媒体库可见性」，拿到 true 不代表外部存储
+  /// 目录可以绕开 SAF 直接读——目录内文件仍应走 [streamEntries] / [readBytes]
+  /// 等插件方法。
+  static Future<bool> requestMediaReadPermission() =>
+      backend.requestMediaReadPermission();
+
   static Future<Map<String, String?>> prepareWriteAccess(List<String> paths) =>
       backend.prepareWriteAccess(paths);
 
