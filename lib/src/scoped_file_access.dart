@@ -159,8 +159,17 @@ abstract final class ScopedFileAccess {
   // Transparent File & Directory I/O
   // ---------------------------------------------------------------------------
 
+  /// 路径是否存在**且是文件**。
+  ///
+  /// 不是「路径存在」：目录会返回 false（Android SAF 侧显式按
+  /// `!isDirectory` 过滤，POSIX 侧等价于 `File(path).exists()`）。
+  /// 用途是「这个位置有没有这个文件」——重名探测、找 `cover.jpg`、
+  /// 判断用户选中的是不是单曲而非文件夹。
+  ///
+  /// **判断目录请用 [directoryExists]**，拿它测目录会一律假阴性。
   static Future<bool> exists(String path) => backend.exists(path);
 
+  /// 路径是否存在**且是目录**。扫描根可用性、目录迁移等场景用这个。
   static Future<bool> directoryExists(String path) =>
       backend.directoryExists(path);
 
