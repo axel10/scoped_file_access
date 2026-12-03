@@ -1,21 +1,28 @@
 package com.axel10.scoped_file_access
 
+import android.Manifest
 import android.app.Activity
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.PluginRegistry
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -35,6 +42,7 @@ class ScopedFileAccessPlugin :
 
     companion object {
         private const val REQUEST_PICK_DIRECTORY = 42119
+        private const val REQUEST_MEDIA_WRITE_PERMISSION = 42120
         private const val MAX_LIST_FILES_LIMIT = 50000
     }
 
@@ -42,6 +50,7 @@ class ScopedFileAccessPlugin :
     private var activity: Activity? = null
     private var activityBinding: ActivityPluginBinding? = null
     private var pendingDirectoryContinuation: CancellableContinuation<AndroidSafDirectoryPickResult?>? = null
+    private var pendingWritePermissionContinuation: CancellableContinuation<Boolean>? = null
     private val activeReadStreams = ConcurrentHashMap<String, InputStream>()
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -81,6 +90,14 @@ class ScopedFileAccessPlugin :
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode == REQUEST_MEDIA_WRITE_PERMISSION) {
+            val continuation = pendingWritePermissionContinuation
+            pendingWritePermissionContinuation = null
+            if (continuation != null && continuation.isActive) {
+                continuation.resume(resultCode == Activity.RESULT_OK)
+            }
+            return true
+        }
         if (requestCode != REQUEST_PICK_DIRECTORY) {
             return false
         }
@@ -653,5 +670,142 @@ class ScopedFileAccessPlugin :
                 "lrc" -> "text/plain"
                 else -> "application/octet-stream"
             }
+    }
+
+    override fun hasMediaReadPermission(callback: (Result<Boolean>) -> Unit) {
+        val ctx = activity ?: context
+        if (ctx == null) {
+            callback(Result.success(false))
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+            callback(Result.success(true))
+            return
+        }
+        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        val granted = ContextCompat.checkSelfPermission(ctx, permission) == PackageManager.PERMISSION_GRANTED
+        callback(Result.success(granted))
+    }
+
+    override fun requestWritePermissions(
+        urisOrPaths: List<String>,
+        callback: (Result<Map<String, String?>>) -> Unit,
+    ) {
+        if (urisOrPaths.isEmpty()) {
+            callback(Result.success(emptyMap()))
+            return
+        }
+        val currentActivity = activity
+        val ctx = currentActivity ?: context
+        if (ctx == null) {
+            callback(Result.success(urisOrPaths.associateWith { null }))
+            return
+        }
+
+        val results = LinkedHashMap<String, String?>()
+        val pendingUris = ArrayList<Uri>()
+        val uriToInputs = LinkedHashMap<Uri, MutableList<String>>()
+
+        for (raw in urisOrPaths) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) {
+                results[raw] = null
+                continue
+            }
+            if (trimmed.startsWith("content://")) {
+                val uri = Uri.parse(trimmed)
+                pendingUris.add(uri)
+                uriToInputs.getOrPut(uri) { mutableListOf() }.add(raw)
+                continue
+            }
+            val file = File(trimmed)
+            if (file.exists() && file.canWrite()) {
+                results[raw] = trimmed
+                continue
+            }
+            val mediaUri = resolveMediaStoreAudioUri(ctx, trimmed)
+            if (mediaUri != null) {
+                pendingUris.add(mediaUri)
+                uriToInputs.getOrPut(mediaUri) { mutableListOf() }.add(raw)
+            } else {
+                results[raw] = null
+            }
+        }
+
+        if (pendingUris.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || currentActivity == null) {
+            for ((uri, inputs) in uriToInputs) {
+                val fallback = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) uri.toString() else null
+                for (input in inputs) {
+                    results[input] = fallback
+                }
+            }
+            callback(Result.success(results))
+            return
+        }
+
+        try {
+            val distinctUris = pendingUris.distinct()
+            val pendingIntent = MediaStore.createWriteRequest(ctx.contentResolver, distinctUris)
+            pendingWritePermissionContinuation?.takeIf { it.isActive }?.resume(false)
+            val mainScope = CoroutineScope(Dispatchers.Main)
+            mainScope.launch {
+                val granted = suspendCancellableCoroutine<Boolean> { cont ->
+                    pendingWritePermissionContinuation = cont
+                    try {
+                        currentActivity.startIntentSenderForResult(
+                            pendingIntent.intentSender,
+                            REQUEST_MEDIA_WRITE_PERMISSION,
+                            null,
+                            0,
+                            0,
+                            0,
+                        )
+                    } catch (_: Exception) {
+                        if (cont.isActive) {
+                            pendingWritePermissionContinuation = null
+                            cont.resume(false)
+                        }
+                    }
+                }
+                for ((uri, inputs) in uriToInputs) {
+                    for (input in inputs) {
+                        results[input] = if (granted) uri.toString() else null
+                    }
+                }
+                callback(Result.success(results))
+            }
+        } catch (_: Exception) {
+            for (inputs in uriToInputs.values) {
+                for (input in inputs) {
+                    results[input] = null
+                }
+            }
+            callback(Result.success(results))
+        }
+    }
+
+    private fun resolveMediaStoreAudioUri(ctx: Context, filePath: String): Uri? {
+        val projection = arrayOf(MediaStore.Audio.Media._ID)
+        val selection = "${MediaStore.Audio.Media.DATA} = ?"
+        return runCatching {
+            ctx.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                arrayOf(filePath),
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(0)
+                    ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
     }
 }

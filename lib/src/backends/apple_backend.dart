@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../apple_api.g.dart';
 import '../models/access_types.dart';
+import '../store/apple_sandbox_path_resolver.dart';
 import 'posix_io_mixin.dart';
 import 'scoped_file_access_backend.dart';
 
@@ -46,7 +47,67 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
 
   static String _key(String holder, String path) => '$holder|$path';
 
-  static String normalizePath(String path) {
+  @override
+  void configureSandbox({
+    String? docDir,
+    String? libDir,
+    Iterable<String>? externalRoots,
+    Iterable<String>? historicalSandboxUuids,
+  }) {
+    super.configureSandbox(
+      docDir: docDir,
+      libDir: libDir,
+      externalRoots: externalRoots,
+      historicalSandboxUuids: historicalSandboxUuids,
+    );
+    AppleSandboxPathResolver.configure(
+      docDir: docDir,
+      libDir: libDir,
+      externalRoots: externalRoots,
+      historicalSandboxUuids: historicalSandboxUuids,
+    );
+  }
+
+  @override
+  void addHistoricalSandboxUuids(Iterable<String> uuids) {
+    AppleSandboxPathResolver.addHistoricalSandboxUuids(uuids);
+  }
+
+  @override
+  String normalizePath(String path) =>
+      AppleScopedFileAccessBackend.normalizeApplePath(path);
+
+  @override
+  String resolvePathSync(String path) {
+    final resolved = AppleSandboxPathResolver.resolveSandboxPath(path);
+    return normalizePath(resolved);
+  }
+
+  @override
+  Future<String> resolvePath(String path) async {
+    final resolved = resolvePathSync(path);
+    if (resolved.isEmpty || !_isLocalFilePath(resolved)) {
+      return resolved;
+    }
+    if (isAppPrivatePath(resolved)) {
+      return resolved;
+    }
+    final bookmarkResolved = await resolveBookmarkPath(resolved);
+    if (bookmarkResolved != null && bookmarkResolved.trim().isNotEmpty) {
+      return normalizePath(bookmarkResolved);
+    }
+    return resolved;
+  }
+
+  @override
+  bool isAppPrivatePath(String path) {
+    if (AppleSandboxPathResolver.isSandboxInternalPath(path)) {
+      return true;
+    }
+    return super.isAppPrivatePath(path);
+  }
+
+  static String normalizeApplePath(String path) {
     var trimmed = path.trim();
     if (trimmed.isEmpty) return trimmed;
     if (trimmed.startsWith('file://')) {
@@ -54,6 +115,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
         trimmed = Uri.parse(trimmed).toFilePath();
       } catch (_) {}
     }
+    if (trimmed.contains('://')) return trimmed;
     var normalized = p.normalize(trimmed);
     if (normalized.length > 1 && normalized.endsWith(p.separator)) {
       normalized = normalized.substring(0, normalized.length - 1);
@@ -63,6 +125,9 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
     }
     return normalized;
   }
+
+  // Keep static helper for existing internal callers.
+  static String normalizePathStatic(String path) => normalizeApplePath(path);
 
   static bool _isLocalFilePath(String path) {
     final trimmed = path.trim();
@@ -102,6 +167,38 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
       debugPrint('[ScopedFileAccess] Apple pickFiles failed: $e');
       return null;
     }
+  }
+
+  @override
+  Future<List<String>?> pickMedia({
+    bool allowMultiple = false,
+    bool includeImages = true,
+    bool includeVideos = true,
+  }) async {
+    if (_isIOS) {
+      final FileType type;
+      if (includeImages && includeVideos) {
+        type = FileType.media;
+      } else if (includeImages) {
+        type = FileType.image;
+      } else if (includeVideos) {
+        type = FileType.video;
+      } else {
+        type = FileType.any;
+      }
+      final result = await FilePicker.pickFiles(
+        type: type,
+        allowMultiple: allowMultiple,
+      );
+      if (result == null) return null;
+      final paths = result.files
+          .map((f) => f.path)
+          .whereType<String>()
+          .map(normalizePath)
+          .toList(growable: false);
+      return paths.isEmpty ? null : paths;
+    }
+    return pickFiles(allowMultiple: allowMultiple);
   }
 
   @override
@@ -301,6 +398,26 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
+  Stream<ScopedFileEntry> streamEntries(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
+  }) async* {
+    final norm = normalizePath(dirPath);
+    if (norm.isEmpty || !_isLocalFilePath(norm)) return;
+    final lease = await hold(norm, holder: ScopedAccessHolder.scanner);
+    try {
+      yield* posixStreamEntries(
+        norm,
+        recursive: recursive,
+        extensions: extensions,
+      );
+    } finally {
+      await lease.release();
+    }
+  }
+
+  @override
   Stream<Uint8List> openRead(String path) async* {
     final norm = normalizePath(path);
     final acquired =
@@ -481,6 +598,16 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
       .where((lease) => lease.holder == holder)
       .map((lease) => lease.path)
       .toSet();
+
+  @override
+  Future<T> withWritableFile<T>(
+    String targetPath,
+    Future<T> Function(String writablePath) action, {
+    bool overwrite = true,
+  }) {
+    final norm = normalizePath(targetPath);
+    return withWriteAccess(<String>[norm], () => action(norm));
+  }
 
   @override
   Future<T> withReadAccess<T>(

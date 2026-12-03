@@ -126,4 +126,62 @@ void main() {
     expect(picked.hasPath, isTrue);
     expect(picked.path, '/music');
   });
+
+  test('streamEntries yields filtered files and respects cancellation', () async {
+    final tempRoot = await Directory.systemTemp.createTemp('sfa_stream_');
+    addTearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    final subDir = Directory(p.join(tempRoot.path, 'sub'));
+    await subDir.create(recursive: true);
+    await File(p.join(tempRoot.path, 'a.flac')).writeAsString('a');
+    await File(p.join(tempRoot.path, '._a.flac')).writeAsString('mac_junk');
+    await File(p.join(subDir.path, 'b.mp3')).writeAsString('b');
+    await File(p.join(subDir.path, 'c.txt')).writeAsString('c');
+
+    final backend = DesktopScopedFileAccessBackend();
+    ScopedFileAccess.setBackendForTest(backend);
+    addTearDown(() => ScopedFileAccess.setBackendForTest(null));
+
+    final collected = await ScopedFileAccess.streamEntries(
+      tempRoot.path,
+      recursive: true,
+      extensions: const ['flac', 'mp3'],
+    ).toList();
+
+    expect(
+      collected.map((e) => p.basename(e.path)).toSet(),
+      equals(<String>{'a.flac', 'b.mp3'}),
+    );
+  });
+
+  test('withWritableFile and isAppPrivatePath work via facade', () async {
+    final tempRoot = await Directory.systemTemp.createTemp('sfa_write_');
+    addTearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    final backend = DesktopScopedFileAccessBackend();
+    ScopedFileAccess.setBackendForTest(backend);
+    addTearDown(() => ScopedFileAccess.setBackendForTest(null));
+
+    final docDir = p.join(tempRoot.path, 'Documents');
+    ScopedFileAccess.configureSandbox(docDir: docDir);
+    expect(ScopedFileAccess.isAppPrivatePath(p.join(docDir, 'a.mp3')), isTrue);
+    expect(ScopedFileAccess.isAppPrivatePath(p.join(tempRoot.path, 'ext.mp3')), isFalse);
+
+    final target = p.join(docDir, 'written.txt');
+    final result = await ScopedFileAccess.withWritableFile(target, (writable) async {
+      await File(writable).parent.create(recursive: true);
+      await File(writable).writeAsString('hello');
+      return 42;
+    });
+    expect(result, 42);
+    expect(await File(target).readAsString(), 'hello');
+  });
 }

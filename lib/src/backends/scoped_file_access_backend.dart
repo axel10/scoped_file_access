@@ -1,13 +1,79 @@
 import 'dart:convert';
+import 'dart:ffi' as ffi;
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:path/path.dart' as p;
+
 import '../models/access_types.dart';
+
+typedef _NativeCloseFn = int Function(int fd);
 
 /// Platform backend contract implemented per OS (Apple, Android, Linux, Desktop)
 /// or mocked with an in-memory implementation during unit tests.
 abstract class ScopedFileAccessBackend {
   /// Whether this platform uses explicit security-scoped leases.
   bool get usesScopedLeases => false;
+
+  // ---------------------------------------------------------------------------
+  // Path Normalization, Sandbox Resolution & Private Path Detection
+  // ---------------------------------------------------------------------------
+
+  String? _configuredDocDir;
+  String? _configuredLibDir;
+
+  void configureSandbox({
+    String? docDir,
+    String? libDir,
+    Iterable<String>? externalRoots,
+    Iterable<String>? historicalSandboxUuids,
+  }) {
+    if (docDir != null && docDir.isNotEmpty) {
+      _configuredDocDir = normalizePath(docDir);
+    }
+    if (libDir != null && libDir.isNotEmpty) {
+      _configuredLibDir = normalizePath(libDir);
+    }
+  }
+
+  void addHistoricalSandboxUuids(Iterable<String> uuids) {}
+
+  String normalizePath(String path) {
+    var trimmed = path.trim();
+    if (trimmed.isEmpty) return trimmed;
+    if (trimmed.startsWith('file://')) {
+      try {
+        trimmed = Uri.parse(trimmed).toFilePath();
+      } catch (_) {}
+    }
+    if (trimmed.contains('://')) return trimmed;
+    var normalized = p.normalize(trimmed);
+    if (normalized.length > 3 &&
+        (normalized.endsWith('/') || normalized.endsWith(r'\'))) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    } else if (normalized.length > 1 && normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    return normalized;
+  }
+
+  String resolvePathSync(String path) => normalizePath(path);
+
+  Future<String> resolvePath(String path) async => resolvePathSync(path);
+
+  bool isAppPrivatePath(String path) {
+    final norm = normalizePath(path);
+    if (norm.isEmpty || norm.contains('://')) return false;
+    final doc = _configuredDocDir;
+    if (doc != null && (norm == doc || p.isWithin(doc, norm))) {
+      return true;
+    }
+    final lib = _configuredLibDir;
+    if (lib != null && (norm == lib || p.isWithin(lib, norm))) {
+      return true;
+    }
+    return false;
+  }
 
   // ---------------------------------------------------------------------------
   // Pickers & Grants
@@ -19,6 +85,12 @@ abstract class ScopedFileAccessBackend {
     List<String>? extensions,
     bool allowMultiple = false,
   });
+
+  Future<List<String>?> pickMedia({
+    bool allowMultiple = false,
+    bool includeImages = true,
+    bool includeVideos = true,
+  }) => pickFiles(allowMultiple: allowMultiple);
 
   Future<String?> saveFile({
     required String suggestedName,
@@ -38,6 +110,12 @@ abstract class ScopedFileAccessBackend {
   Future<bool> canAccess(String path);
 
   Future<bool> canWrite(String path) => canAccess(path);
+
+  Future<bool> hasMediaReadPermission({bool forceRefresh = false}) async =>
+      true;
+
+  Future<Map<String, String?>> prepareWriteAccess(List<String> paths) async =>
+      <String, String?>{for (final path in paths) path: path};
 
   Future<void> revokeGrant(String path) async {}
 
@@ -75,6 +153,21 @@ abstract class ScopedFileAccessBackend {
     bool recursive = false,
     List<String>? extensions,
   });
+
+  Stream<ScopedFileEntry> streamEntries(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
+  }) async* {
+    final entries = await listEntries(
+      dirPath,
+      recursive: recursive,
+      extensions: extensions,
+    );
+    for (final entry in entries) {
+      yield entry;
+    }
+  }
 
   Stream<Uint8List> openRead(String path) async* {
     yield await readBytes(path);
@@ -198,6 +291,36 @@ abstract class ScopedFileAccessBackend {
 
   Future<int?> openFileDescriptor(String pathOrUri, {String mode = 'r'}) async =>
       null;
+
+  static final _NativeCloseFn? _nativeClose = Platform.isWindows
+      ? null
+      : ffi.DynamicLibrary.process()
+            .lookupFunction<ffi.Int32 Function(ffi.Int32), _NativeCloseFn>(
+              'close',
+            );
+
+  Future<T> withFileDescriptor<T>(
+    String pathOrUri,
+    Future<T> Function(int? fd) action, {
+    String mode = 'r',
+  }) async {
+    final fd = await openFileDescriptor(pathOrUri, mode: mode);
+    try {
+      return await action(fd);
+    } finally {
+      if (fd != null && fd >= 0) {
+        try {
+          _nativeClose?.call(fd);
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<T> withWritableFile<T>(
+    String targetPath,
+    Future<T> Function(String writablePath) action, {
+    bool overwrite = true,
+  }) => action(targetPath);
 
   // ---------------------------------------------------------------------------
   // External Open Events (primarily iOS scene openURLContexts)

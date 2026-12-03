@@ -111,6 +111,17 @@ class DesktopScopedFileAccessBackend extends ScopedFileAccessBackend
   );
 
   @override
+  Stream<ScopedFileEntry> streamEntries(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
+  }) => posixStreamEntries(
+    dirPath,
+    recursive: recursive,
+    extensions: extensions,
+  );
+
+  @override
   Stream<Uint8List> openRead(String path) => posixOpenRead(path);
 
   @override

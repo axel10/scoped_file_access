@@ -160,4 +160,10 @@ abstract class AndroidSafHostApi {
 
   @async
   void closeReadStream(String streamId);
+
+  @async
+  bool hasMediaReadPermission();
+
+  @async
+  Map<String, String?> requestWritePermissions(List<String> urisOrPaths);
 }

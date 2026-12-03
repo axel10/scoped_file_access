@@ -44,6 +44,69 @@ mixin PosixIoMixin {
     return entries.map((e) => e.path).toList(growable: false);
   }
 
+  static const Set<String> _protectedDirNames = <String>{
+    r'$recycle.bin',
+    'system volume information',
+  };
+
+  static bool _isProtectedSystemPath(String filePath) {
+    final lower = filePath.toLowerCase();
+    for (final segment in p.split(lower)) {
+      if (_protectedDirNames.contains(segment)) return true;
+    }
+    return false;
+  }
+
+  Stream<ScopedFileEntry> posixStreamEntries(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
+  }) async* {
+    final dir = Directory(dirPath);
+    if (!await dir.exists()) return;
+
+    final normalizedExts = extensions
+        ?.map((e) => e.toLowerCase().replaceFirst('.', ''))
+        .where((e) => e.isNotEmpty)
+        .toSet();
+
+    var processed = 0;
+    final stream = dir
+        .list(recursive: recursive, followLinks: false)
+        .handleError((Object _) {});
+
+    await for (final entity in stream) {
+      processed++;
+      if (processed % 256 == 0) {
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      if (entity is! File) continue;
+      if (_isProtectedSystemPath(entity.path)) continue;
+      final name = p.basename(entity.path);
+      if (name.startsWith('._')) continue;
+
+      if (normalizedExts != null && normalizedExts.isNotEmpty) {
+        final ext = p.extension(name).toLowerCase().replaceFirst('.', '');
+        if (!normalizedExts.contains(ext)) continue;
+      }
+
+      int size = 0;
+      DateTime? lastModified;
+      try {
+        final stat = entity.statSync();
+        size = stat.size;
+        lastModified = stat.modified;
+      } catch (_) {}
+
+      yield ScopedFileEntry(
+        path: entity.path,
+        size: size,
+        lastModified: lastModified,
+      );
+    }
+  }
+
   Future<List<ScopedFileEntry>> posixListEntries(
     String dirPath, {
     bool recursive = false,

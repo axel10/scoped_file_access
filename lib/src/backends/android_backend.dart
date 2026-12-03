@@ -22,6 +22,78 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
 
   final AndroidSafHostApi _safApi;
   final AndroidSafGrantStore _grantStore;
+  bool? _cachedMediaReadPermission;
+  DateTime? _mediaPermissionCachedAt;
+  static const Duration _mediaPermissionCacheTtl = Duration(seconds: 10);
+
+  @override
+  Future<bool> hasMediaReadPermission({bool forceRefresh = false}) async {
+    final now = DateTime.now();
+    if (!forceRefresh &&
+        _cachedMediaReadPermission != null &&
+        _mediaPermissionCachedAt != null &&
+        now.difference(_mediaPermissionCachedAt!) < _mediaPermissionCacheTtl) {
+      return _cachedMediaReadPermission!;
+    }
+    try {
+      final granted = await _safApi.hasMediaReadPermission();
+      _cachedMediaReadPermission = granted;
+      _mediaPermissionCachedAt = now;
+      return granted;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<Map<String, String?>> prepareWriteAccess(List<String> paths) async {
+    if (paths.isEmpty) return const <String, String?>{};
+    final mappings = await _grantStore.getMappings();
+    final results = <String, String?>{};
+    final pendingSystemRequest = <String>[];
+
+    for (final raw in paths) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) {
+        results[raw] = null;
+        continue;
+      }
+      if (_isContentUri(trimmed)) {
+        pendingSystemRequest.add(trimmed);
+        continue;
+      }
+      if (await posixCanWrite(trimmed)) {
+        results[raw] = trimmed;
+        continue;
+      }
+      final safUri = AndroidSafGrantStore.resolvePhysicalPathToSafUri(
+        trimmed,
+        mappings,
+      );
+      if (safUri != null) {
+        results[raw] = safUri;
+        continue;
+      }
+      pendingSystemRequest.add(trimmed);
+    }
+
+    if (pendingSystemRequest.isNotEmpty) {
+      try {
+        final requested = await _safApi.requestWritePermissions(
+          pendingSystemRequest,
+        );
+        for (final path in pendingSystemRequest) {
+          results[path] = requested[path];
+        }
+      } catch (_) {
+        for (final path in pendingSystemRequest) {
+          results[path] = null;
+        }
+      }
+    }
+
+    return results;
+  }
 
   static bool _isContentUri(String path) => path.startsWith('content://');
 
@@ -29,6 +101,18 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
     if (_isContentUri(path)) return true;
     final idx = path.indexOf('://');
     return idx > 0;
+  }
+
+  @override
+  bool isAppPrivatePath(String path) {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty || _isVirtualUri(trimmed)) return false;
+    if (trimmed.contains('/data/data/') ||
+        trimmed.contains('/data/user/') ||
+        trimmed.contains('/Android/data/')) {
+      return true;
+    }
+    return super.isAppPrivatePath(trimmed);
   }
 
   @override
@@ -247,6 +331,36 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
           .toList(growable: false);
     }
     return posixListEntries(
+      dirPath,
+      recursive: recursive,
+      extensions: extensions,
+    );
+  }
+
+  @override
+  Stream<ScopedFileEntry> streamEntries(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
+  }) async* {
+    final mapping = await _grantStore.findBestMapping(dirPath);
+    if (mapping != null) {
+      final entries = await listEntries(
+        dirPath,
+        recursive: recursive,
+        extensions: extensions,
+      );
+      for (final entry in entries) {
+        yield entry;
+      }
+      return;
+    }
+
+    if (!isAppPrivatePath(dirPath) && !await hasMediaReadPermission()) {
+      return;
+    }
+
+    yield* posixStreamEntries(
       dirPath,
       recursive: recursive,
       extensions: extensions,
@@ -491,6 +605,35 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
   ) async {
     final target = await resolveReadableUri(path);
     return action(target);
+  }
+
+  @override
+  Future<T> withWritableFile<T>(
+    String targetPath,
+    Future<T> Function(String writablePath) action, {
+    bool overwrite = true,
+  }) async {
+    if (!_isVirtualUri(targetPath) &&
+        (isAppPrivatePath(targetPath) || await posixCanWrite(targetPath))) {
+      return action(targetPath);
+    }
+
+    final ext = p.extension(targetPath);
+    final tempPath = '${await createStagingTempFilePath(prefix: 'write')}$ext';
+    try {
+      final result = await action(tempPath);
+      if (await File(tempPath).exists()) {
+        await commitTempFile(tempPath, targetPath, overwrite: overwrite);
+      }
+      return result;
+    } finally {
+      try {
+        final temp = File(tempPath);
+        if (await temp.exists()) {
+          await temp.delete();
+        }
+      } catch (_) {}
+    }
   }
 
   @override

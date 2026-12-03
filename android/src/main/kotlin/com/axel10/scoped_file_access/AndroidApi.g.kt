@@ -444,6 +444,8 @@ interface AndroidSafHostApi {
   suspend fun openReadStream(uri: String): String?
   suspend fun readStreamChunk(streamId: String, maxBytes: Long): ByteArray?
   suspend fun closeReadStream(streamId: String)
+  suspend fun hasMediaReadPermission(): Boolean
+  suspend fun requestWritePermissions(urisOrPaths: List<String>): Map<String, String?>
 
   companion object {
     /** The codec used by AndroidSafHostApi. */
@@ -827,6 +829,42 @@ interface AndroidSafHostApi {
               val wrapped: List<Any?> = try {
                 api.closeReadStream(streamIdArg)
                 listOf(null)
+              } catch (exception: Throwable) {
+                AndroidApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.hasMediaReadPermission$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.hasMediaReadPermission())
+              } catch (exception: Throwable) {
+                AndroidApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.requestWritePermissions$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val urisOrPathsArg = args[0] as List<String>
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.requestWritePermissions(urisOrPathsArg))
               } catch (exception: Throwable) {
                 AndroidApiPigeonUtils.wrapError(exception)
               }

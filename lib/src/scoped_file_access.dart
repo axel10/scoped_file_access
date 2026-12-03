@@ -49,6 +49,33 @@ abstract final class ScopedFileAccess {
   static bool get usesScopedLeases => backend.usesScopedLeases;
 
   // ---------------------------------------------------------------------------
+  // Path Normalization, Sandbox Resolution & Private Path Detection
+  // ---------------------------------------------------------------------------
+
+  static void configureSandbox({
+    String? docDir,
+    String? libDir,
+    Iterable<String>? externalRoots,
+    Iterable<String>? historicalSandboxUuids,
+  }) => backend.configureSandbox(
+    docDir: docDir,
+    libDir: libDir,
+    externalRoots: externalRoots,
+    historicalSandboxUuids: historicalSandboxUuids,
+  );
+
+  static void addHistoricalSandboxUuids(Iterable<String> uuids) =>
+      backend.addHistoricalSandboxUuids(uuids);
+
+  static String normalizePath(String path) => backend.normalizePath(path);
+
+  static String resolvePathSync(String path) => backend.resolvePathSync(path);
+
+  static Future<String> resolvePath(String path) => backend.resolvePath(path);
+
+  static bool isAppPrivatePath(String path) => backend.isAppPrivatePath(path);
+
+  // ---------------------------------------------------------------------------
   // Pickers & Persistent Grants
   // ---------------------------------------------------------------------------
 
@@ -61,6 +88,16 @@ abstract final class ScopedFileAccess {
   }) => backend.pickFiles(
     extensions: extensions,
     allowMultiple: allowMultiple,
+  );
+
+  static Future<List<String>?> pickMedia({
+    bool allowMultiple = false,
+    bool includeImages = true,
+    bool includeVideos = true,
+  }) => backend.pickMedia(
+    allowMultiple: allowMultiple,
+    includeImages: includeImages,
+    includeVideos: includeVideos,
   );
 
   static Future<String?> saveFile({
@@ -89,6 +126,12 @@ abstract final class ScopedFileAccess {
   static Future<bool> canAccess(String path) => backend.canAccess(path);
 
   static Future<bool> canWrite(String path) => backend.canWrite(path);
+
+  static Future<bool> hasMediaReadPermission({bool forceRefresh = false}) =>
+      backend.hasMediaReadPermission(forceRefresh: forceRefresh);
+
+  static Future<Map<String, String?>> prepareWriteAccess(List<String> paths) =>
+      backend.prepareWriteAccess(paths);
 
   static Future<void> revokeGrant(String path) => backend.revokeGrant(path);
 
@@ -126,6 +169,16 @@ abstract final class ScopedFileAccess {
     bool recursive = false,
     List<String>? extensions,
   }) => backend.listEntries(
+    dirPath,
+    recursive: recursive,
+    extensions: extensions,
+  );
+
+  static Stream<ScopedFileEntry> streamEntries(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
+  }) => backend.streamEntries(
     dirPath,
     recursive: recursive,
     extensions: extensions,
@@ -226,6 +279,18 @@ abstract final class ScopedFileAccess {
     String pathOrUri, {
     String mode = 'r',
   }) => backend.openFileDescriptor(pathOrUri, mode: mode);
+
+  static Future<T> withFileDescriptor<T>(
+    String pathOrUri,
+    Future<T> Function(int? fd) action, {
+    String mode = 'r',
+  }) => backend.withFileDescriptor(pathOrUri, action, mode: mode);
+
+  static Future<T> withWritableFile<T>(
+    String targetPath,
+    Future<T> Function(String writablePath) action, {
+    bool overwrite = true,
+  }) => backend.withWritableFile(targetPath, action, overwrite: overwrite);
 
   static Future<List<String>> drainPendingOpenedFiles() =>
       backend.drainPendingOpenedFiles();
