@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scoped_file_access/scoped_file_access.dart';
+import 'package:scoped_file_access/testing.dart';
 
 class _FakeAppleHostApi extends AppleFileAccessHostApi {
   final List<(String op, String path, String holder)> scopeEvents = [];
@@ -107,7 +108,7 @@ void main() {
       expect(backend.heldPaths(holder: ScopedAccessHolder.playback), {'/music/b'});
       expect(
         hostApi.scopeEvents,
-        contains(('end', '/music/a', ScopedAccessHolder.playback)),
+        contains(('end', '/music/a', ScopedAccessHolder.playback.id)),
       );
     });
 
@@ -121,8 +122,8 @@ void main() {
       );
       expect(result, 42);
       expect(hostApi.scopeEvents, [
-        ('begin', '/var/mobile/song.flac', ScopedAccessHolder.reader),
-        ('end', '/var/mobile/song.flac', ScopedAccessHolder.reader),
+        ('begin', '/var/mobile/song.flac', ScopedAccessHolder.reader.id),
+        ('end', '/var/mobile/song.flac', ScopedAccessHolder.reader.id),
       ]);
     });
 

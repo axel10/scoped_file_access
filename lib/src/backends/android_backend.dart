@@ -290,7 +290,7 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
-  Future<bool> exists(String path) async {
+  Future<bool> fileExists(String path) async {
     if (_isContentUri(path)) {
       final info = await _safApi.statUri(path);
       return info != null && info.exists && !info.isDirectory;
@@ -646,11 +646,12 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
     String targetPath,
     Future<T> Function(String writablePath) action, {
     bool overwrite = true,
-    bool atomic = false,
+    WriteMode mode = WriteMode.directOrStage,
   }) async {
-    // atomic 时跳过「能直写就直写」的捷径：目标是 SAF `content://` 或公有目录时
-    // 直写成功不代表进程崩溃后文件完整，必须走 staging + commit 才能保证不留半截。
-    if (!atomic &&
+    // WriteMode.atomic 时跳过「能直写就直写」的捷径：目标是 SAF `content://`
+    // 或公有目录时直写成功不代表进程崩溃后文件完整，必须走 staging + commit
+    // 才能保证不留半截。
+    if (mode != WriteMode.atomic &&
         !_isVirtualUri(targetPath) &&
         (isAppPrivatePath(targetPath) || await posixCanWrite(targetPath))) {
       return action(targetPath);

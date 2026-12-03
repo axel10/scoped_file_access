@@ -68,20 +68,35 @@ class ScopedNativeTarget {
   String? get localFilePath => isLocalFilePath ? target : null;
 }
 
+/// Write strategy for [ScopedFileAccess.withWritableFile].
+enum WriteMode {
+  /// Write directly to the target path when the platform allows it; fall back
+  /// to staging in a temporary file and committing when direct writes are not
+  /// possible (e.g. Android SAF trees).
+  directOrStage,
+
+  /// Always write to a staging temporary file and atomically commit on success,
+  /// guaranteeing the target never contains a partial file (e.g. downloads).
+  atomic,
+}
+
 /// Standard holder identifiers for scoped access leases (used on Apple
 /// platforms to balance `startAccessingSecurityScopedResource` refcounts).
-abstract final class ScopedAccessHolder {
-  static const String scanner = 'scanner';
-  static const String playback = 'playback';
-  static const String sharing = 'sharing';
+enum ScopedAccessHolder {
+  scanner('scanner'),
+  playback('playback'),
+  sharing('sharing'),
+  writer('writer'),
+  reader('reader'),
+  fallback('default');
 
-  /// 已不再由业务层使用：转码输出目录的租约现在由 `withWritableFile` 内部的
-  /// `_withTransient` 以 [writer] 名义持有。保留常量仅为兼容既有调用方。
-  static const String converter = 'converter';
+  const ScopedAccessHolder(this.id);
 
-  static const String writer = 'writer';
-  static const String reader = 'reader';
-  static const String fallback = 'default';
+  /// Stable identifier passed across platform channels.
+  final String id;
+
+  @override
+  String toString() => id;
 }
 
 /// A lease representing an active scoped access hold. Releasing is idempotent.
@@ -94,7 +109,7 @@ class ScopedAccessLease {
   }) : _onRelease = onRelease;
 
   final String path;
-  final String holder;
+  final ScopedAccessHolder holder;
   final bool granted;
   final Future<void> Function()? _onRelease;
   bool _released = false;

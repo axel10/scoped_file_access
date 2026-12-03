@@ -163,7 +163,7 @@ abstract class ScopedFileAccessBackend {
   /// `File(path).exists()`。用途是「这个位置有没有这个文件」（重名探测、
   /// 找 cover.jpg、判断选中的是不是单曲）。**要判断目录用 [directoryExists]**，
   /// 拿它测目录会一律返回 false。
-  Future<bool> exists(String path);
+  Future<bool> fileExists(String path);
 
   /// 路径是否存在**且是目录**。扫描根可用性、目录迁移等场景必须用它。
   Future<bool> directoryExists(String path);
@@ -251,25 +251,29 @@ abstract class ScopedFileAccessBackend {
 
   Future<ScopedAccessLease> hold(
     String path, {
-    required String holder,
+    required ScopedAccessHolder holder,
   }) async {
     return ScopedAccessLease(path: path, holder: holder, granted: true);
   }
 
   Future<ScopedAccessLease> holdExclusive(
     String path, {
-    required String holder,
+    required ScopedAccessHolder holder,
   }) async {
     return hold(path, holder: holder);
   }
 
-  Future<void> release(String path, {required String holder}) async {}
+  Future<void> release(
+    String path, {
+    required ScopedAccessHolder holder,
+  }) async {}
 
-  Future<void> releaseHolder(String holder) async {}
+  Future<void> releaseHolder(ScopedAccessHolder holder) async {}
 
-  bool isHeld(String path, {required String holder}) => false;
+  bool isHeld(String path, {required ScopedAccessHolder holder}) => false;
 
-  Set<String> heldPaths({required String holder}) => const <String>{};
+  Set<String> heldPaths({required ScopedAccessHolder holder}) =>
+      const <String>{};
 
   Future<T> withReadAccess<T>(
     String path,
@@ -353,19 +357,19 @@ abstract class ScopedFileAccessBackend {
 
   /// Writes [targetPath] through [action].
   ///
-  /// [atomic] 语义区分（调用方必须理解，别混用）：
-  /// - `false`（默认）：解决「目标可能写不进去」。可直写就直写，否则走 staging。
-  ///   适用于转码这类「失败就不产出」的场景。
-  /// - `true`：解决「目标不能留半截」。无条件 staging + commit，目标路径要么是
-  ///   旧内容、要么是完整新内容。适用于下载、导出这类「中途失败会留下坏文件」
-  ///   的场景。
+  /// [mode] 语义区分（调用方必须理解，别混用）：
+  /// - [WriteMode.directOrStage]（默认）：解决「目标可能写不进去」。可直写就直写，
+  ///   否则走 staging。适用于转码这类「失败就不产出」的场景。
+  /// - [WriteMode.atomic]：解决「目标不能留半截」。无条件 staging + commit，
+  ///   目标路径要么是旧内容、要么是完整新内容。适用于下载、导出这类「中途失败
+  ///   会留下坏文件」的场景。
   Future<T> withWritableFile<T>(
     String targetPath,
     Future<T> Function(String writablePath) action, {
     bool overwrite = true,
-    bool atomic = false,
+    WriteMode mode = WriteMode.directOrStage,
   }) async {
-    if (!atomic) return action(targetPath);
+    if (mode != WriteMode.atomic) return action(targetPath);
     return stagedWrite(targetPath, action, overwrite: overwrite);
   }
 

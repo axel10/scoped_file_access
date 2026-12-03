@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_file_access/scoped_file_access.dart';
+import 'package:scoped_file_access/testing.dart';
 
 void main() {
   tearDown(() {
@@ -12,10 +13,12 @@ void main() {
 
   group('DesktopScopedFileAccessBackend & ScopedFileAccess facade', () {
     late Directory tempRoot;
+    late DesktopScopedFileAccessBackend backend;
 
     setUp(() async {
       tempRoot = await Directory.systemTemp.createTemp('sfa_desktop_test_');
-      ScopedFileAccess.setBackendForTest(DesktopScopedFileAccessBackend());
+      backend = DesktopScopedFileAccessBackend();
+      ScopedFileAccess.setBackendForTest(backend);
     });
 
     tearDown(() async {
@@ -26,10 +29,10 @@ void main() {
 
     test('read/write string, bytes, exists, stat, listFiles, delete', () async {
       final filePath = p.join(tempRoot.path, 'sub', 'sample.lrc');
-      expect(await ScopedFileAccess.exists(filePath), isFalse);
+      expect(await ScopedFileAccess.fileExists(filePath), isFalse);
 
       await ScopedFileAccess.writeString(filePath, '[00:01.00]hello');
-      expect(await ScopedFileAccess.exists(filePath), isTrue);
+      expect(await ScopedFileAccess.fileExists(filePath), isTrue);
       expect(
         await ScopedFileAccess.directoryExists(p.join(tempRoot.path, 'sub')),
         isTrue,
@@ -52,8 +55,8 @@ void main() {
       );
       expect(listed, [filePath]);
 
-      expect(await ScopedFileAccess.delete(filePath), isTrue);
-      expect(await ScopedFileAccess.exists(filePath), isFalse);
+      expect(await backend.delete(filePath), isTrue);
+      expect(await ScopedFileAccess.fileExists(filePath), isFalse);
     });
 
     test('openRead, writeStream, listEntries, canWrite, and withNativeTarget work uniformly', () async {
@@ -89,19 +92,19 @@ void main() {
       await tempFile.writeAsBytes(Uint8List.fromList([1, 2, 3, 4]));
 
       final target = p.join(tempRoot.path, 'out', 'track.flac');
-      await ScopedFileAccess.commitTempFile(tempFile.path, target);
+      await backend.commitTempFile(tempFile.path, target);
       expect(await tempFile.exists(), isFalse);
       expect(await ScopedFileAccess.readBytes(target), [1, 2, 3, 4]);
 
       final tempFile2 = File(p.join(tempRoot.path, 'tmp_2.bin'));
       await tempFile2.writeAsBytes(Uint8List.fromList([5, 6]));
-      await ScopedFileAccess.commitTempFile(
+      await backend.commitTempFile(
         tempFile2.path,
         target,
         overwrite: false,
       );
       expect(
-        await ScopedFileAccess.exists(
+        await ScopedFileAccess.fileExists(
           p.join(tempRoot.path, 'out', 'track (1).flac'),
         ),
         isTrue,

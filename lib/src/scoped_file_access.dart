@@ -56,13 +56,6 @@ abstract final class ScopedFileAccess {
   static bool get supportsPersistentGrants =>
       backend.supportsPersistentGrants;
 
-  /// @Deprecated 用 [supportsPersistentGrants] 或直接无条件调用原语。
-  @Deprecated(
-    '调用方不应判断平台。租约原语在非 Apple 平台是 no-op，直接调用即可；'
-    '需要平台专属行为时用 supportsPersistentGrants。',
-  )
-  static bool get usesScopedLeases => backend.usesScopedLeases;
-
   // ---------------------------------------------------------------------------
   // Path Normalization, Sandbox Resolution & Private Path Detection
   // ---------------------------------------------------------------------------
@@ -81,8 +74,6 @@ abstract final class ScopedFileAccess {
 
   static void addHistoricalSandboxUuids(Iterable<String> uuids) =>
       backend.addHistoricalSandboxUuids(uuids);
-
-  static String normalizePath(String path) => backend.normalizePath(path);
 
   static String resolvePathSync(String path) => backend.resolvePathSync(path);
 
@@ -170,15 +161,6 @@ abstract final class ScopedFileAccess {
 
   static Future<List<String>> listGrantedRoots() => backend.listGrantedRoots();
 
-  /// @Deprecated 用 [resolvePath]：它内部已经包含 bookmark 解析与沙盒 UUID
-  /// 迁移，是调用方唯一需要知道的「把存下来的路径变成可用路径」入口。
-  @Deprecated('用 resolvePath；它已包含 bookmark 解析与沙盒迁移。')
-  static Future<String?> resolveBookmarkPath(String path) =>
-      backend.resolveBookmarkPath(path);
-
-  static Future<String?> getDirectoryDisplayName(String path) =>
-      backend.getDirectoryDisplayName(path);
-
   // ---------------------------------------------------------------------------
   // Transparent File & Directory I/O
   // ---------------------------------------------------------------------------
@@ -191,7 +173,7 @@ abstract final class ScopedFileAccess {
   /// 判断用户选中的是不是单曲而非文件夹。
   ///
   /// **判断目录请用 [directoryExists]**，拿它测目录会一律假阴性。
-  static Future<bool> exists(String path) => backend.exists(path);
+  static Future<bool> fileExists(String path) => backend.fileExists(path);
 
   /// 路径是否存在**且是目录**。扫描根可用性、目录迁移等场景用这个。
   static Future<bool> directoryExists(String path) =>
@@ -251,42 +233,32 @@ abstract final class ScopedFileAccess {
     Encoding encoding = utf8,
   }) => backend.writeString(path, content, encoding: encoding);
 
-  static Future<void> commitTempFile(
-    String tempFilePath,
-    String targetPath, {
-    bool overwrite = true,
-  }) => backend.commitTempFile(
-    tempFilePath,
-    targetPath,
-    overwrite: overwrite,
-  );
-
-  static Future<bool> delete(String path) => backend.delete(path);
-
   // ---------------------------------------------------------------------------
   // Scoped Leases & Native Interop Bridge
   // ---------------------------------------------------------------------------
 
   static Future<ScopedAccessLease> hold(
     String path, {
-    required String holder,
+    required ScopedAccessHolder holder,
   }) => backend.hold(path, holder: holder);
 
   static Future<ScopedAccessLease> holdExclusive(
     String path, {
-    required String holder,
+    required ScopedAccessHolder holder,
   }) => backend.holdExclusive(path, holder: holder);
 
-  static Future<void> release(String path, {required String holder}) =>
-      backend.release(path, holder: holder);
+  static Future<void> release(
+    String path, {
+    required ScopedAccessHolder holder,
+  }) => backend.release(path, holder: holder);
 
-  static Future<void> releaseHolder(String holder) =>
+  static Future<void> releaseHolder(ScopedAccessHolder holder) =>
       backend.releaseHolder(holder);
 
-  static bool isHeld(String path, {required String holder}) =>
+  static bool isHeld(String path, {required ScopedAccessHolder holder}) =>
       backend.isHeld(path, holder: holder);
 
-  static Set<String> heldPaths({required String holder}) =>
+  static Set<String> heldPaths({required ScopedAccessHolder holder}) =>
       backend.heldPaths(holder: holder);
 
   static Future<T> withReadAccess<T>(
@@ -333,19 +305,20 @@ abstract final class ScopedFileAccess {
 
   /// 安全写入 [targetPath]。
   ///
-  /// [atomic] 为 `true` 时无条件走 staging + commit，保证目标路径不会留下半截
-  /// 文件（下载、导出场景用）；默认 `false` 表示「能直写就直写」，仅在目标不可
-  /// 直接写时（如 Android SAF 目录）才中转（转码场景用）。
+  /// [mode] 为 [WriteMode.atomic] 时无条件走 staging + commit，保证目标路径
+  /// 不会留下半截文件（下载、导出场景用）；默认 [WriteMode.directOrStage]
+  /// 表示「能直写就直写」，仅在目标不可直接写时（如 Android SAF 目录）才中转
+  /// （转码场景用）。
   static Future<T> withWritableFile<T>(
     String targetPath,
     Future<T> Function(String writablePath) action, {
     bool overwrite = true,
-    bool atomic = false,
+    WriteMode mode = WriteMode.directOrStage,
   }) => backend.withWritableFile(
     targetPath,
     action,
     overwrite: overwrite,
-    atomic: atomic,
+    mode: mode,
   );
 
   static Future<List<String>> drainPendingOpenedFiles() =>

@@ -41,14 +41,12 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   @override
   bool get supportsPersistentGrants => true;
 
-  @override
-  bool get usesScopedLeases => true;
-
   final Map<String, ScopedAccessLease> _held = <String, ScopedAccessLease>{};
   final Map<String, Future<ScopedAccessLease>> _pending =
       <String, Future<ScopedAccessLease>>{};
 
-  static String _key(String holder, String path) => '$holder|$path';
+  static String _key(ScopedAccessHolder holder, String path) =>
+      '${holder.id}|$path';
 
   @override
   void configureSandbox({
@@ -366,7 +364,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   // ---------------------------------------------------------------------------
 
   @override
-  Future<bool> exists(String path) {
+  Future<bool> fileExists(String path) {
     final norm = normalizePath(path);
     return withReadAccess(norm, posixExists);
   }
@@ -486,7 +484,10 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   // ---------------------------------------------------------------------------
 
   @override
-  Future<ScopedAccessLease> hold(String path, {required String holder}) {
+  Future<ScopedAccessLease> hold(
+    String path, {
+    required ScopedAccessHolder holder,
+  }) {
     final normalized = normalizePath(path);
     final key = _key(holder, normalized);
 
@@ -520,7 +521,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
 
   Future<ScopedAccessLease> _acquire(
     String normalized,
-    String holder,
+    ScopedAccessHolder holder,
     String key,
   ) async {
     var granted = await _beginRaw(normalized, holder);
@@ -550,7 +551,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   @override
   Future<ScopedAccessLease> holdExclusive(
     String path, {
-    required String holder,
+    required ScopedAccessHolder holder,
   }) async {
     final normalized = normalizePath(path);
     final targetKey = _key(holder, normalized);
@@ -570,7 +571,10 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
-  Future<void> release(String path, {required String holder}) async {
+  Future<void> release(
+    String path, {
+    required ScopedAccessHolder holder,
+  }) async {
     final normalized = normalizePath(path);
     final lease = _held.remove(_key(holder, normalized));
     if (lease != null) {
@@ -579,7 +583,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
-  Future<void> releaseHolder(String holder) async {
+  Future<void> releaseHolder(ScopedAccessHolder holder) async {
     final keys = _held.entries
         .where((e) => e.value.holder == holder)
         .map((e) => e.key)
@@ -593,11 +597,11 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
-  bool isHeld(String path, {required String holder}) =>
+  bool isHeld(String path, {required ScopedAccessHolder holder}) =>
       _held.containsKey(_key(holder, normalizePath(path)));
 
   @override
-  Set<String> heldPaths({required String holder}) => _held.values
+  Set<String> heldPaths({required ScopedAccessHolder holder}) => _held.values
       .where((lease) => lease.holder == holder)
       .map((lease) => lease.path)
       .toSet();
@@ -607,7 +611,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
     String targetPath,
     Future<T> Function(String writablePath) action, {
     bool overwrite = true,
-    bool atomic = false,
+    WriteMode mode = WriteMode.directOrStage,
   }) {
     final norm = normalizePath(targetPath);
     // 必须持父目录的租约，不能持文件：Apple 的 security-scoped bookmark 是按
@@ -615,7 +619,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
     // 持目录也顺便覆盖了 stagedWrite 里的 commit 阶段。
     final dir = p.dirname(norm);
     return withWriteAccess(<String>[dir], () {
-      if (atomic) {
+      if (mode == WriteMode.atomic) {
         return stagedWrite(norm, action, overwrite: overwrite);
       }
       return action(norm);
@@ -661,7 +665,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
 
   Future<T> _withTransient<T>(
     Iterable<String> paths,
-    String holder,
+    ScopedAccessHolder holder,
     Future<T> Function() body,
   ) async {
     final acquired = <String>[];
@@ -681,18 +685,18 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
     }
   }
 
-  Future<bool> _beginRaw(String path, String holder) async {
+  Future<bool> _beginRaw(String path, ScopedAccessHolder holder) async {
     try {
-      return await _hostApi.beginScopedAccess(path, holder);
+      return await _hostApi.beginScopedAccess(path, holder.id);
     } catch (e) {
       debugPrint('[ScopedFileAccess] beginScopedAccess failed ($path): $e');
       return false;
     }
   }
 
-  Future<void> _endRaw(String path, String holder) async {
+  Future<void> _endRaw(String path, ScopedAccessHolder holder) async {
     try {
-      await _hostApi.endScopedAccess(path, holder);
+      await _hostApi.endScopedAccess(path, holder.id);
     } catch (_) {}
   }
 

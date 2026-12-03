@@ -91,7 +91,7 @@ class DesktopScopedFileAccessBackend extends ScopedFileAccessBackend
   Future<bool> canWrite(String path) => posixCanWrite(path);
 
   @override
-  Future<bool> exists(String path) => posixExists(path);
+  Future<bool> fileExists(String path) => posixExists(path);
 
   @override
   Future<bool> directoryExists(String path) => posixDirectoryExists(path);

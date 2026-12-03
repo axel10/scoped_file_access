@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:scoped_file_access/scoped_file_access.dart';
+import 'package:scoped_file_access/testing.dart';
 
 class _InMemoryGrantStorage implements GrantKeyValueStorage {
   final Map<String, String> data = <String, String>{};
@@ -265,7 +265,7 @@ void main() {
       const lrcPath = '/storage/emulated/0/Music/Artist/song.lrc';
       await backend.writeString(lrcPath, '[00:00.00]Line');
       expect(safApi.ops, contains('saveBytes:Artist/song.lrc'));
-      expect(await backend.exists(lrcPath), isTrue);
+      expect(await backend.fileExists(lrcPath), isTrue);
       expect(await backend.readString(lrcPath), '[00:00.00]Line');
 
       final stat = await backend.stat(lrcPath);
