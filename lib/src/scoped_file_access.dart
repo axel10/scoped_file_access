@@ -1,0 +1,220 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import 'backends/android_backend.dart';
+import 'backends/apple_backend.dart';
+import 'backends/desktop_backend.dart';
+import 'backends/linux_backend.dart';
+import 'backends/scoped_file_access_backend.dart';
+import 'models/access_types.dart';
+
+/// Unified cross-platform entry point for authorized file & directory access.
+///
+/// Callers operate on plain logical paths while platform specifics (Apple
+/// security-scoped bookmarks/leases, Android SAF `treeUri` mapping and
+/// `DocumentFile` streaming, Linux Flatpak Portal grants, or direct `dart:io`
+/// on desktop) are handled internally.
+abstract final class ScopedFileAccess {
+  static ScopedFileAccessBackend? _backendOverride;
+  static ScopedFileAccessBackend? _defaultBackend;
+
+  static ScopedFileAccessBackend get backend {
+    return _backendOverride ?? (_defaultBackend ??= _createDefaultBackend());
+  }
+
+  static ScopedFileAccessBackend _createDefaultBackend() {
+    if (Platform.isIOS || Platform.isMacOS) {
+      return AppleScopedFileAccessBackend();
+    }
+    if (Platform.isAndroid) {
+      return AndroidScopedFileAccessBackend();
+    }
+    if (Platform.isLinux) {
+      return LinuxScopedFileAccessBackend();
+    }
+    return DesktopScopedFileAccessBackend();
+  }
+
+  /// Replaces the active backend in tests; pass `null` to restore defaults.
+  @visibleForTesting
+  static void setBackendForTest(ScopedFileAccessBackend? backend) {
+    _backendOverride = backend;
+    if (backend == null) {
+      _defaultBackend = null;
+    }
+  }
+
+  static bool get usesScopedLeases => backend.usesScopedLeases;
+
+  // ---------------------------------------------------------------------------
+  // Pickers & Persistent Grants
+  // ---------------------------------------------------------------------------
+
+  static Future<DirectoryPickResult> pickDirectory({String? initialDir}) =>
+      backend.pickDirectory(initialDir: initialDir);
+
+  static Future<List<String>?> pickFiles({
+    List<String>? extensions,
+    bool allowMultiple = false,
+  }) => backend.pickFiles(
+    extensions: extensions,
+    allowMultiple: allowMultiple,
+  );
+
+  static Future<String?> saveFile({
+    required String suggestedName,
+    String? label,
+    List<String>? extensions,
+    String? dialogTitle,
+    Uint8List? bytes,
+  }) => backend.saveFile(
+    suggestedName: suggestedName,
+    label: label,
+    extensions: extensions,
+    dialogTitle: dialogTitle,
+    bytes: bytes,
+  );
+
+  static Future<Map<String, String>> restoreAllGrants() =>
+      backend.restoreAllGrants();
+
+  static Future<bool> registerPersistentGrant(String path) =>
+      backend.registerPersistentGrant(path);
+
+  static Future<bool> hasPersistentGrant(String path) =>
+      backend.hasPersistentGrant(path);
+
+  static Future<bool> canAccess(String path) => backend.canAccess(path);
+
+  static Future<void> revokeGrant(String path) => backend.revokeGrant(path);
+
+  static Future<List<String>> listGrantedRoots() => backend.listGrantedRoots();
+
+  static Future<String?> resolveBookmarkPath(String path) =>
+      backend.resolveBookmarkPath(path);
+
+  static Future<String?> getDirectoryDisplayName(String path) =>
+      backend.getDirectoryDisplayName(path);
+
+  // ---------------------------------------------------------------------------
+  // Transparent File & Directory I/O
+  // ---------------------------------------------------------------------------
+
+  static Future<bool> exists(String path) => backend.exists(path);
+
+  static Future<bool> directoryExists(String path) =>
+      backend.directoryExists(path);
+
+  static Future<ScopedFileStat?> stat(String path) => backend.stat(path);
+
+  static Future<List<String>> listFiles(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
+  }) => backend.listFiles(
+    dirPath,
+    recursive: recursive,
+    extensions: extensions,
+  );
+
+  static Future<Uint8List> readBytes(String path) => backend.readBytes(path);
+
+  static Future<String> readString(String path, {Encoding encoding = utf8}) =>
+      backend.readString(path, encoding: encoding);
+
+  static Future<void> writeBytes(String path, Uint8List bytes) =>
+      backend.writeBytes(path, bytes);
+
+  static Future<void> writeString(
+    String path,
+    String content, {
+    Encoding encoding = utf8,
+  }) => backend.writeString(path, content, encoding: encoding);
+
+  static Future<void> commitTempFile(
+    String tempFilePath,
+    String targetPath, {
+    bool overwrite = true,
+  }) => backend.commitTempFile(
+    tempFilePath,
+    targetPath,
+    overwrite: overwrite,
+  );
+
+  static Future<bool> delete(String path) => backend.delete(path);
+
+  // ---------------------------------------------------------------------------
+  // Scoped Leases & Native Interop Bridge
+  // ---------------------------------------------------------------------------
+
+  static Future<ScopedAccessLease> hold(
+    String path, {
+    required String holder,
+  }) => backend.hold(path, holder: holder);
+
+  static Future<ScopedAccessLease> holdExclusive(
+    String path, {
+    required String holder,
+  }) => backend.holdExclusive(path, holder: holder);
+
+  static Future<void> release(String path, {required String holder}) =>
+      backend.release(path, holder: holder);
+
+  static Future<void> releaseHolder(String holder) =>
+      backend.releaseHolder(holder);
+
+  static bool isHeld(String path, {required String holder}) =>
+      backend.isHeld(path, holder: holder);
+
+  static Set<String> heldPaths({required String holder}) =>
+      backend.heldPaths(holder: holder);
+
+  static Future<T> withReadAccess<T>(
+    String path,
+    Future<T> Function(String readableTarget) action,
+  ) => backend.withReadAccess(path, action);
+
+  static Future<T> withReadAccessMany<T>(
+    List<String> paths,
+    Future<T> Function(Map<String, String> readableTargets) action,
+  ) => backend.withReadAccessMany(paths, action);
+
+  static Future<T> withWriteAccess<T>(
+    Iterable<String> paths,
+    Future<T> Function() action,
+  ) => backend.withWriteAccess(paths, action);
+
+  static Future<String> resolveReadableUri(String path) =>
+      backend.resolveReadableUri(path);
+
+  static Future<Map<String, String>> resolveReadableUris(List<String> paths) =>
+      backend.resolveReadableUris(paths);
+
+  static Future<int?> openFileDescriptor(
+    String pathOrUri, {
+    String mode = 'r',
+  }) => backend.openFileDescriptor(pathOrUri, mode: mode);
+
+  static Future<List<String>> drainPendingOpenedFiles() =>
+      backend.drainPendingOpenedFiles();
+
+  static void attachOpenedFilesHandler(
+    void Function(List<String> paths) handler,
+  ) => backend.attachOpenedFilesHandler(handler);
+}
+
+/// Dart-only plugin registrant for Linux (`dartPluginClass` in pubspec.yaml).
+class ScopedFileAccessLinux {
+  static void registerWith() {
+    // Default backend resolution already picks LinuxScopedFileAccessBackend.
+  }
+}
+
+/// Dart-only plugin registrant for Windows (`dartPluginClass` in pubspec.yaml).
+class ScopedFileAccessWindows {
+  static void registerWith() {
+    // Default backend resolution already picks DesktopScopedFileAccessBackend.
+  }
+}

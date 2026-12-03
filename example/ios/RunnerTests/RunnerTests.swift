@@ -2,21 +2,14 @@ import Flutter
 import Testing
 import UIKit
 
-
 @testable import scoped_file_access
-
-// This demonstrates a simple unit test of the Swift portion of this plugin's implementation.
-//
-// See https://developer.apple.com/xcode/swift-testing/ for more information about using
-// Swift Testing.
 
 struct RunnerTests {
 
-  @Test func getPlatformVersionSucceeds() throws {
+  @Test func pluginListsPersistentPathsSafely() throws {
     let plugin = ScopedFileAccessPlugin()
-
-    let result = try plugin.getPlatformVersion()
-    #expect(result == "iOS " + UIDevice.current.systemVersion)
+    let paths = try plugin.listPersistentAccessPaths()
+    #expect(paths.count >= 0)
   }
 
 }

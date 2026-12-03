@@ -1,4 +1,4 @@
-group = "com.example.scoped_file_access"
+group = "com.axel10.scoped_file_access"
 version = "1.0-SNAPSHOT"
 
 buildscript {
@@ -26,7 +26,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.scoped_file_access"
+    namespace = "com.axel10.scoped_file_access"
 
     compileSdk = 36
 
@@ -72,5 +72,6 @@ kotlin {
 }
 
 dependencies {
+    implementation("androidx.documentfile:documentfile:1.0.1")
     testImplementation("org.jetbrains.kotlin:kotlin-test")
 }

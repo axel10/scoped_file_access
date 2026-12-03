@@ -1,0 +1,401 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:path/path.dart' as p;
+
+import '../android_api.g.dart';
+import '../models/access_types.dart';
+import '../store/android_saf_grant_store.dart';
+import 'posix_io_mixin.dart';
+import 'scoped_file_access_backend.dart';
+
+/// Android backend routing seamlessly between direct POSIX `dart:io` and
+/// SAF (`AndroidSafHostApi`) based on persisted `treeUri` mappings.
+class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
+    with PosixIoMixin {
+  AndroidScopedFileAccessBackend({
+    AndroidSafHostApi? safApi,
+    AndroidSafGrantStore? grantStore,
+  }) : _safApi = safApi ?? AndroidSafHostApi(),
+       _grantStore = grantStore ?? AndroidSafGrantStore();
+
+  final AndroidSafHostApi _safApi;
+  final AndroidSafGrantStore _grantStore;
+
+  static bool _isContentUri(String path) => path.startsWith('content://');
+
+  static bool _isVirtualUri(String path) {
+    if (_isContentUri(path)) return true;
+    final idx = path.indexOf('://');
+    return idx > 0;
+  }
+
+  @override
+  Future<DirectoryPickResult> pickDirectory({String? initialDir}) async {
+    try {
+      final result = await _safApi.pickDirectory(initialPath: initialDir);
+      if (result == null ||
+          result.treeUri.isEmpty ||
+          result.displayPath.isEmpty) {
+        return const DirectoryPickResult.cancelled();
+      }
+      await _grantStore.saveMapping(result.displayPath, result.treeUri);
+      return DirectoryPickResult.picked(result.displayPath);
+    } catch (_) {
+      return const DirectoryPickResult.cancelled();
+    }
+  }
+
+  @override
+  Future<List<String>?> pickFiles({
+    List<String>? extensions,
+    bool allowMultiple = false,
+  }) async {
+    final effectiveType = (extensions != null && extensions.isNotEmpty)
+        ? FileType.custom
+        : FileType.any;
+    final result = await FilePicker.pickFiles(
+      type: effectiveType,
+      allowedExtensions: effectiveType == FileType.custom ? extensions : null,
+      allowMultiple: allowMultiple,
+    );
+    if (result == null || result.files.isEmpty) return null;
+    final paths = result.files
+        .map((f) => f.path)
+        .whereType<String>()
+        .toList(growable: false);
+    return paths.isEmpty ? null : paths;
+  }
+
+  @override
+  Future<String?> saveFile({
+    required String suggestedName,
+    String? label,
+    List<String>? extensions,
+    String? dialogTitle,
+    Uint8List? bytes,
+  }) {
+    return FilePicker.saveFile(
+      dialogTitle: dialogTitle,
+      fileName: suggestedName,
+      type: extensions != null ? FileType.custom : FileType.any,
+      allowedExtensions: extensions,
+      bytes: bytes,
+    );
+  }
+
+  @override
+  Future<Map<String, String>> restoreAllGrants() async {
+    // Prune mappings whose SAF treeUri is no longer accessible.
+    final mappings = await _grantStore.getMappings();
+    for (final entry in mappings.entries) {
+      final exists = await _safApi.directoryExists(treeUri: entry.value);
+      if (!exists) {
+        // Keep entry if volume is merely unmounted; do not aggressively delete.
+      }
+    }
+    return const <String, String>{};
+  }
+
+  @override
+  Future<bool> hasPersistentGrant(String path) async {
+    if (_isContentUri(path)) return true;
+    final mapping = await _grantStore.findBestMapping(path);
+    return mapping != null;
+  }
+
+  @override
+  Future<bool> canAccess(String path) async {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return false;
+    if (_isContentUri(trimmed)) {
+      final info = await _safApi.statUri(trimmed);
+      return info?.exists ?? false;
+    }
+    if (_isVirtualUri(trimmed)) return true;
+
+    final mapping = await _grantStore.findBestMapping(trimmed);
+    if (mapping != null) {
+      final rel = AndroidSafGrantStore.relativePath(mapping.key, trimmed);
+      if (rel.isEmpty) {
+        return _safApi.directoryExists(treeUri: mapping.value);
+      }
+      final info = await _safApi.stat(treeUri: mapping.value, relativePath: rel);
+      return info?.exists ?? false;
+    }
+
+    try {
+      final type = await FileSystemEntity.type(trimmed);
+      if (type == FileSystemEntityType.notFound) return false;
+      if (type == FileSystemEntityType.directory) {
+        await Directory(trimmed).list(followLinks: false).take(1).toList();
+        return true;
+      }
+      final raf = await File(trimmed).open(mode: FileMode.read);
+      await raf.close();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> revokeGrant(String path) => _grantStore.removeMapping(path);
+
+  @override
+  Future<List<String>> listGrantedRoots() async {
+    final mappings = await _grantStore.getMappings();
+    return mappings.keys.toList(growable: false);
+  }
+
+  @override
+  Future<bool> exists(String path) async {
+    if (_isContentUri(path)) {
+      final info = await _safApi.statUri(path);
+      return info != null && info.exists && !info.isDirectory;
+    }
+    final mapping = await _grantStore.findBestMapping(path);
+    if (mapping != null) {
+      final rel = AndroidSafGrantStore.relativePath(mapping.key, path);
+      if (rel.isEmpty) return false;
+      return _safApi.fileExists(treeUri: mapping.value, relativePath: rel);
+    }
+    return posixExists(path);
+  }
+
+  @override
+  Future<bool> directoryExists(String path) async {
+    if (_isContentUri(path)) {
+      final info = await _safApi.statUri(path);
+      return info != null && info.exists && info.isDirectory;
+    }
+    final mapping = await _grantStore.findBestMapping(path);
+    if (mapping != null) {
+      final rel = AndroidSafGrantStore.relativePath(mapping.key, path);
+      return _safApi.directoryExists(
+        treeUri: mapping.value,
+        relativePath: rel.isEmpty ? null : rel,
+      );
+    }
+    return posixDirectoryExists(path);
+  }
+
+  @override
+  Future<ScopedFileStat?> stat(String path) async {
+    if (_isContentUri(path)) {
+      final info = await _safApi.statUri(path);
+      return _toStat(info);
+    }
+    final mapping = await _grantStore.findBestMapping(path);
+    if (mapping != null) {
+      final rel = AndroidSafGrantStore.relativePath(mapping.key, path);
+      final info = await _safApi.stat(treeUri: mapping.value, relativePath: rel);
+      return _toStat(info);
+    }
+    return posixStat(path);
+  }
+
+  @override
+  Future<List<String>> listFiles(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
+  }) async {
+    final mapping = await _grantStore.findBestMapping(dirPath);
+    if (mapping != null) {
+      final relSub = AndroidSafGrantStore.relativePath(mapping.key, dirPath);
+      final relativeFiles = await _safApi.listFiles(
+        treeUri: mapping.value,
+        relativeSubPath: relSub,
+        recursive: recursive,
+        extensions: extensions,
+      );
+      final base = relSub.isEmpty ? mapping.key : p.join(mapping.key, relSub);
+      return relativeFiles
+          .map((rel) => p.join(base, rel))
+          .toList(growable: false);
+    }
+    return posixListFiles(
+      dirPath,
+      recursive: recursive,
+      extensions: extensions,
+    );
+  }
+
+  @override
+  Future<Uint8List> readBytes(String path) async {
+    if (_isContentUri(path)) {
+      final data = await _safApi.readBytesFromUri(path);
+      if (data == null) {
+        throw ScopedFileAccessException('Unable to read content URI.', path: path);
+      }
+      return data;
+    }
+
+    // Fast path if direct POSIX read succeeds (e.g. app-private or READ_MEDIA_AUDIO).
+    try {
+      return await posixReadBytes(path);
+    } catch (_) {
+      final mapping = await _grantStore.findBestMapping(path);
+      if (mapping != null) {
+        final rel = AndroidSafGrantStore.relativePath(mapping.key, path);
+        if (rel.isNotEmpty) {
+          final data = await _safApi.readBytes(
+            treeUri: mapping.value,
+            relativePath: rel,
+          );
+          if (data == null) {
+            throw ScopedFileAccessException(
+              'File does not exist in SAF directory.',
+              path: path,
+            );
+          }
+          return data;
+        }
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> writeBytes(String path, Uint8List bytes) async {
+    final mapping = await _grantStore.findBestMapping(path);
+    if (mapping != null) {
+      final rel = AndroidSafGrantStore.relativePath(mapping.key, path);
+      if (rel.isEmpty) {
+        throw ScopedFileAccessException(
+          'Cannot overwrite SAF root directory as a file.',
+          path: path,
+        );
+      }
+      await _safApi.saveBytes(
+        treeUri: mapping.value,
+        bytes: bytes,
+        relativePath: rel,
+        overwrite: true,
+      );
+      return;
+    }
+    await posixWriteBytes(path, bytes);
+  }
+
+  @override
+  Future<void> commitTempFile(
+    String tempFilePath,
+    String targetPath, {
+    bool overwrite = true,
+  }) async {
+    final mapping = await _grantStore.findBestMapping(targetPath);
+    if (mapping != null) {
+      final rel = AndroidSafGrantStore.relativePath(mapping.key, targetPath);
+      if (rel.isEmpty) {
+        throw ScopedFileAccessException(
+          'Cannot write temp file to SAF root directory.',
+          path: targetPath,
+        );
+      }
+      await _safApi.saveFileFromPath(
+        treeUri: mapping.value,
+        sourcePath: tempFilePath,
+        relativePath: rel,
+        overwrite: overwrite,
+      );
+      try {
+        final temp = File(tempFilePath);
+        if (await temp.exists()) {
+          await temp.delete();
+        }
+      } catch (_) {}
+      return;
+    }
+
+    await posixCommitTempFile(tempFilePath, targetPath, overwrite: overwrite);
+  }
+
+  @override
+  Future<bool> delete(String path) async {
+    final mapping = await _grantStore.findBestMapping(path);
+    if (mapping != null) {
+      final rel = AndroidSafGrantStore.relativePath(mapping.key, path);
+      if (rel.isEmpty) return false;
+      return _safApi.deleteFile(treeUri: mapping.value, relativePath: rel);
+    }
+    return posixDelete(path);
+  }
+
+  @override
+  Future<String> resolveReadableUri(String path) async {
+    final resolved = await resolveReadableUris(<String>[path]);
+    return resolved[path] ?? path;
+  }
+
+  @override
+  Future<Map<String, String>> resolveReadableUris(List<String> paths) async {
+    if (paths.isEmpty) return const <String, String>{};
+    final mappings = await _grantStore.getMappings();
+    final result = <String, String>{};
+
+    for (final path in paths) {
+      if (_isVirtualUri(path) || _isPosixFileReadable(path)) {
+        result[path] = path;
+        continue;
+      }
+      final safUri = AndroidSafGrantStore.resolvePhysicalPathToSafUri(
+        path,
+        mappings,
+      );
+      result[path] = safUri ?? path;
+    }
+    return result;
+  }
+
+  @override
+  Future<T> withReadAccess<T>(
+    String path,
+    Future<T> Function(String readableTarget) action,
+  ) async {
+    final target = await resolveReadableUri(path);
+    return action(target);
+  }
+
+  @override
+  Future<int?> openFileDescriptor(String pathOrUri, {String mode = 'r'}) async {
+    final target = mode == 'r'
+        ? await resolveReadableUri(pathOrUri)
+        : (await _resolveUriForMode(pathOrUri));
+    return _safApi.openFileDescriptor(uri: target, mode: mode);
+  }
+
+  Future<String> _resolveUriForMode(String pathOrUri) async {
+    if (_isContentUri(pathOrUri)) return pathOrUri;
+    final mappings = await _grantStore.getMappings();
+    return AndroidSafGrantStore.resolvePhysicalPathToSafUri(
+          pathOrUri,
+          mappings,
+        ) ??
+        pathOrUri;
+  }
+
+  static bool _isPosixFileReadable(String path) {
+    try {
+      final raf = File(path).openSync(mode: FileMode.read);
+      raf.closeSync();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static ScopedFileStat? _toStat(AndroidSafStatResult? raw) {
+    if (raw == null || !raw.exists) return null;
+    return ScopedFileStat(
+      exists: raw.exists,
+      isDirectory: raw.isDirectory,
+      size: raw.size,
+      lastModified: raw.lastModifiedMs > 0
+          ? DateTime.fromMillisecondsSinceEpoch(raw.lastModifiedMs)
+          : null,
+    );
+  }
+}

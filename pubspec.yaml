@@ -2,16 +2,26 @@ name: scoped_file_access
 description: "A new Flutter plugin project."
 version: 0.0.1
 homepage:
+publish_to: 'none'
 
 environment:
-  sdk: ^3.14.0
+  sdk: ^3.11.1
   flutter: '>=3.3.0'
 
 dependencies:
+  file_picker: ^11.0.2
+  file_selector: ^1.0.3
   flutter:
     sdk: flutter
-  meta: ^1.19.0
+  linux_directory_access:
+    git:
+      url: https://github.com/axel10/linux_directory_access
+      ref: 00e56143332934dead82e9b4667832a376030246
+  meta: ^1.17.0
+  path: ^1.9.1
+  path_provider: ^2.1.5
   plugin_platform_interface: ^2.0.2
+  shared_preferences: ^2.5.2
 
 dev_dependencies:
   flutter_test:
@@ -37,16 +47,16 @@ flutter:
   plugin:
     platforms:
       android:
-        package: com.example.scoped_file_access
+        package: com.axel10.scoped_file_access
         pluginClass: ScopedFileAccessPlugin
       ios:
         pluginClass: ScopedFileAccessPlugin
       linux:
-        pluginClass: ScopedFileAccessPlugin
+        dartPluginClass: ScopedFileAccessLinux
       macos:
         pluginClass: ScopedFileAccessPlugin
       windows:
-        pluginClass: ScopedFileAccessPluginCApi
+        dartPluginClass: ScopedFileAccessWindows
 
   # To add assets to your plugin package, add an assets section, like this:
   # assets:

@@ -1,0 +1,88 @@
+/// Result of picking a directory, keeping user cancellation and system access
+/// denial distinguishable.
+class DirectoryPickResult {
+  const DirectoryPickResult._({this.path, this.accessDenied = false});
+
+  const DirectoryPickResult.picked(String path) : this._(path: path);
+
+  const DirectoryPickResult.cancelled() : this._();
+
+  const DirectoryPickResult.denied() : this._(accessDenied: true);
+
+  final String? path;
+
+  /// True when the system returned a folder that the app cannot read.
+  final bool accessDenied;
+
+  bool get hasPath => path != null && path!.isNotEmpty;
+
+  bool get isCancelled => !accessDenied && !hasPath;
+}
+
+/// Platform-agnostic file metadata returned by `ScopedFileAccess.stat`.
+class ScopedFileStat {
+  const ScopedFileStat({
+    required this.exists,
+    required this.isDirectory,
+    required this.size,
+    this.lastModified,
+  });
+
+  final bool exists;
+  final bool isDirectory;
+  final int size;
+  final DateTime? lastModified;
+}
+
+/// Standard holder identifiers for scoped access leases (used on Apple
+/// platforms to balance `startAccessingSecurityScopedResource` refcounts).
+abstract final class ScopedAccessHolder {
+  static const String scanner = 'scanner';
+  static const String playback = 'playback';
+  static const String sharing = 'sharing';
+  static const String converter = 'converter';
+  static const String writer = 'writer';
+  static const String reader = 'reader';
+  static const String fallback = 'default';
+}
+
+/// A lease representing an active scoped access hold. Releasing is idempotent.
+class ScopedAccessLease {
+  ScopedAccessLease({
+    required this.path,
+    required this.holder,
+    required this.granted,
+    Future<void> Function()? onRelease,
+  }) : _onRelease = onRelease;
+
+  final String path;
+  final String holder;
+  final bool granted;
+  final Future<void> Function()? _onRelease;
+  bool _released = false;
+
+  Future<void> release() async {
+    if (_released) return;
+    _released = true;
+    await _onRelease?.call();
+  }
+}
+
+/// Exception thrown when a scoped file operation fails due to missing
+/// permissions or platform I/O errors.
+class ScopedFileAccessException implements Exception {
+  const ScopedFileAccessException(
+    this.message, {
+    this.path,
+    this.cause,
+  });
+
+  final String message;
+  final String? path;
+  final Object? cause;
+
+  @override
+  String toString() => path == null
+      ? 'ScopedFileAccessException: $message'
+      : 'ScopedFileAccessException($path): $message';
+}

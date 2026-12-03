@@ -1,8 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-
-import 'dart:async';
-
-import 'package:flutter/services.dart';
 import 'package:scoped_file_access/scoped_file_access.dart';
 
 void main() {
@@ -17,35 +13,19 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> {
-  String _platformVersion = 'Unknown';
-  final _scopedFileAccessPlugin = ScopedFileAccess();
+  String _status = 'Ready';
 
-  @override
-  void initState() {
-    super.initState();
-    initPlatformState();
-  }
-
-  // Platform messages are asynchronous, so we initialize in an async method.
-  Future<void> initPlatformState() async {
-    String platformVersion;
-    // Platform messages may fail, so we use a try/catch PlatformException.
-    // We also handle the message potentially returning null.
-    try {
-      platformVersion =
-          await _scopedFileAccessPlugin.getPlatformVersion() ??
-          'Unknown platform version';
-    } on PlatformException {
-      platformVersion = 'Failed to get platform version.';
-    }
-
-    // If the widget was removed from the tree while the asynchronous platform
-    // message was in flight, we want to discard the reply rather than calling
-    // setState to update our non-existent appearance.
+  Future<void> _pickFolder() async {
+    final result = await ScopedFileAccess.pickDirectory();
     if (!mounted) return;
-
     setState(() {
-      _platformVersion = platformVersion;
+      if (result.accessDenied) {
+        _status = 'Access denied';
+      } else if (result.hasPath) {
+        _status = 'Picked: ${result.path}';
+      } else {
+        _status = 'Cancelled';
+      }
     });
   }
 
@@ -53,8 +33,20 @@ class _MyAppState extends State<MyApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       home: Scaffold(
-        appBar: AppBar(title: const Text('Plugin example app')),
-        body: Center(child: Text('Running on: $_platformVersion\n')),
+        appBar: AppBar(title: const Text('ScopedFileAccess Example')),
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_status),
+              const SizedBox(height: 16),
+              ElevatedButton(
+                onPressed: _pickFolder,
+                child: const Text('Pick Directory'),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

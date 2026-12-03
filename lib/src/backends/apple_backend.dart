@@ -1,0 +1,537 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:file_selector/file_selector.dart' as file_selector;
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+
+import '../apple_api.g.dart';
+import '../models/access_types.dart';
+import 'posix_io_mixin.dart';
+import 'scoped_file_access_backend.dart';
+
+class _AppleOpenedFilesHandler implements AppleOpenedFilesFlutterApi {
+  _AppleOpenedFilesHandler(this._callback);
+
+  final void Function(List<String> paths) _callback;
+
+  @override
+  void onOpenedFiles(List<String> paths) {
+    _callback(paths);
+  }
+}
+
+/// Apple (iOS & macOS) backend using Pigeon [AppleFileAccessHostApi] for
+/// security-scoped bookmarks, pickers, and reference-counted leases while
+/// performing actual I/O via `dart:io`.
+class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
+    with PosixIoMixin {
+  AppleScopedFileAccessBackend({
+    AppleFileAccessHostApi? hostApi,
+    bool? isIOSOverride,
+  }) : _hostApi = hostApi ?? AppleFileAccessHostApi(),
+       _isIOSOverride = isIOSOverride;
+
+  final AppleFileAccessHostApi _hostApi;
+  final bool? _isIOSOverride;
+
+  bool get _isIOS => _isIOSOverride ?? Platform.isIOS;
+
+  @override
+  bool get usesScopedLeases => true;
+
+  final Map<String, ScopedAccessLease> _held = <String, ScopedAccessLease>{};
+  final Map<String, Future<ScopedAccessLease>> _pending =
+      <String, Future<ScopedAccessLease>>{};
+
+  static String _key(String holder, String path) => '$holder|$path';
+
+  static String normalizePath(String path) {
+    var trimmed = path.trim();
+    if (trimmed.isEmpty) return trimmed;
+    if (trimmed.startsWith('file://')) {
+      try {
+        trimmed = Uri.parse(trimmed).toFilePath();
+      } catch (_) {}
+    }
+    var normalized = p.normalize(trimmed);
+    if (normalized.length > 1 && normalized.endsWith(p.separator)) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    if (normalized.startsWith('/private/var/')) {
+      normalized = normalized.substring('/private'.length);
+    }
+    return normalized;
+  }
+
+  static bool _isLocalFilePath(String path) {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.startsWith('file://')) return true;
+    return !trimmed.contains('://');
+  }
+
+  @override
+  Future<DirectoryPickResult> pickDirectory({String? initialDir}) async {
+    try {
+      final result = await _hostApi.pickAndAuthorizeDirectory();
+      if (result.denied) return const DirectoryPickResult.denied();
+      final path = result.path;
+      if (path == null || path.isEmpty) {
+        return const DirectoryPickResult.cancelled();
+      }
+      return DirectoryPickResult.picked(normalizePath(path));
+    } catch (e) {
+      debugPrint('[ScopedFileAccess] Apple pickDirectory failed: $e');
+      return const DirectoryPickResult.cancelled();
+    }
+  }
+
+  @override
+  Future<List<String>?> pickFiles({
+    List<String>? extensions,
+    bool allowMultiple = false,
+  }) async {
+    try {
+      final picked = await _hostApi.pickAndAuthorizeFiles(
+        extensions: extensions,
+        allowMultiple: allowMultiple,
+      );
+      return picked?.map(normalizePath).toList(growable: false);
+    } catch (e) {
+      debugPrint('[ScopedFileAccess] Apple pickFiles failed: $e');
+      return null;
+    }
+  }
+
+  @override
+  Future<String?> saveFile({
+    required String suggestedName,
+    String? label,
+    List<String>? extensions,
+    String? dialogTitle,
+    Uint8List? bytes,
+  }) async {
+    if (_isIOS) {
+      return FilePicker.saveFile(
+        dialogTitle: dialogTitle,
+        fileName: suggestedName,
+        type: extensions != null ? FileType.custom : FileType.any,
+        allowedExtensions: extensions,
+        bytes: bytes,
+      );
+    }
+
+    final groups = (extensions != null && extensions.isNotEmpty)
+        ? <file_selector.XTypeGroup>[
+            file_selector.XTypeGroup(label: label, extensions: extensions),
+          ]
+        : const <file_selector.XTypeGroup>[];
+    final location = await file_selector.getSaveLocation(
+      suggestedName: suggestedName,
+      acceptedTypeGroups: groups,
+    );
+    if (location == null) return null;
+    if (bytes != null) {
+      await writeBytes(location.path, bytes);
+    }
+    return location.path;
+  }
+
+  @override
+  Future<Map<String, String>> restoreAllGrants() async {
+    final storedPaths = await listGrantedRoots();
+    if (storedPaths.isEmpty) return const <String, String>{};
+
+    final migrated = <String, String>{};
+    for (final rawPath in storedPaths) {
+      final normalized = normalizePath(rawPath);
+      if (normalized.isEmpty) continue;
+      final resolved = await resolveBookmarkPath(normalized);
+      if (resolved != null && resolved.isNotEmpty) {
+        final normResolved = normalizePath(resolved);
+        if (normResolved != normalized) {
+          migrated[normalized] = normResolved;
+        }
+      }
+    }
+    return migrated;
+  }
+
+  @override
+  Future<bool> registerPersistentGrant(String path) async {
+    if (path.isEmpty) return true;
+    try {
+      return await _hostApi.registerPersistentAccess(normalizePath(path));
+    } catch (e) {
+      debugPrint('[ScopedFileAccess] registerPersistentAccess failed: $e');
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> hasPersistentGrant(String path) async {
+    if (path.isEmpty) return true;
+    try {
+      return await _hostApi.hasPersistentAccess(normalizePath(path));
+    } catch (e) {
+      debugPrint('[ScopedFileAccess] hasPersistentAccess failed: $e');
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> canAccess(String path) async {
+    final normalized = normalizePath(path);
+    if (normalized.isEmpty || !_isLocalFilePath(normalized)) return false;
+    return withReadAccess(normalized, (target) async {
+      try {
+        final type = await FileSystemEntity.type(target);
+        if (type == FileSystemEntityType.notFound) return false;
+        if (type == FileSystemEntityType.directory) {
+          await Directory(target).list(followLinks: false).take(1).toList();
+          return true;
+        }
+        final raf = await File(target).open(mode: FileMode.read);
+        await raf.close();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
+  }
+
+  @override
+  Future<void> revokeGrant(String path) async {
+    if (path.isEmpty) return;
+    final normalized = normalizePath(path);
+    final matching = _held.values
+        .where(
+          (lease) =>
+              lease.path == normalized || p.isWithin(normalized, lease.path),
+        )
+        .toList(growable: false);
+    for (final lease in matching) {
+      await lease.release();
+    }
+    try {
+      await _hostApi.forgetPersistentAccess(normalized);
+    } catch (e) {
+      debugPrint('[ScopedFileAccess] forgetPersistentAccess failed: $e');
+    }
+  }
+
+  @override
+  Future<List<String>> listGrantedRoots() async {
+    try {
+      return await _hostApi.listPersistentAccessPaths();
+    } catch (e) {
+      debugPrint('[ScopedFileAccess] listPersistentAccessPaths failed: $e');
+      return const <String>[];
+    }
+  }
+
+  @override
+  Future<String?> resolveBookmarkPath(String path) async {
+    if (path.isEmpty) return null;
+    try {
+      return await _hostApi.resolveBookmarkPath(normalizePath(path));
+    } catch (e) {
+      debugPrint('[ScopedFileAccess] resolveBookmarkPath failed: $e');
+      return null;
+    }
+  }
+
+  @override
+  Future<String?> getDirectoryDisplayName(String path) async {
+    if (path.isEmpty) return null;
+    try {
+      return await _hostApi.getDirectoryDisplayName(normalizePath(path));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Transparent I/O wrapped in transient leases
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<bool> exists(String path) {
+    final norm = normalizePath(path);
+    return withReadAccess(norm, posixExists);
+  }
+
+  @override
+  Future<bool> directoryExists(String path) {
+    final norm = normalizePath(path);
+    return withReadAccess(norm, posixDirectoryExists);
+  }
+
+  @override
+  Future<ScopedFileStat?> stat(String path) {
+    final norm = normalizePath(path);
+    return withReadAccess(norm, posixStat);
+  }
+
+  @override
+  Future<List<String>> listFiles(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
+  }) {
+    final norm = normalizePath(dirPath);
+    return withReadAccess(
+      norm,
+      (target) => posixListFiles(
+        target,
+        recursive: recursive,
+        extensions: extensions,
+      ),
+    );
+  }
+
+  @override
+  Future<Uint8List> readBytes(String path) {
+    final norm = normalizePath(path);
+    return withReadAccess(norm, posixReadBytes);
+  }
+
+  @override
+  Future<void> writeBytes(String path, Uint8List bytes) {
+    final norm = normalizePath(path);
+    return withWriteAccess(<String>[norm], () => posixWriteBytes(norm, bytes));
+  }
+
+  @override
+  Future<void> commitTempFile(
+    String tempFilePath,
+    String targetPath, {
+    bool overwrite = true,
+  }) {
+    final normTemp = normalizePath(tempFilePath);
+    final normTarget = normalizePath(targetPath);
+    return withWriteAccess(
+      <String>[normTarget],
+      () => posixCommitTempFile(normTemp, normTarget, overwrite: overwrite),
+    );
+  }
+
+  @override
+  Future<bool> delete(String path) {
+    final norm = normalizePath(path);
+    return withWriteAccess(<String>[norm], () => posixDelete(norm));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Leases & Native Access
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<ScopedAccessLease> hold(String path, {required String holder}) {
+    final normalized = normalizePath(path);
+    final key = _key(holder, normalized);
+
+    final existing = _held[key];
+    if (existing != null) {
+      return Future<ScopedAccessLease>.value(
+        ScopedAccessLease(
+          path: normalized,
+          holder: holder,
+          granted: existing.granted,
+        ),
+      );
+    }
+
+    final inFlight = _pending[key];
+    if (inFlight != null) {
+      return inFlight.then(
+        (lease) => ScopedAccessLease(
+          path: normalized,
+          holder: holder,
+          granted: lease.granted,
+        ),
+      );
+    }
+
+    final future = _acquire(normalized, holder, key);
+    _pending[key] = future;
+    future.whenComplete(() => _pending.remove(key));
+    return future;
+  }
+
+  Future<ScopedAccessLease> _acquire(
+    String normalized,
+    String holder,
+    String key,
+  ) async {
+    var granted = await _beginRaw(normalized, holder);
+    if (!granted) {
+      await registerPersistentGrant(normalized);
+      granted = await _beginRaw(normalized, holder);
+    }
+
+    late final ScopedAccessLease lease;
+    lease = ScopedAccessLease(
+      path: normalized,
+      holder: holder,
+      granted: granted,
+      onRelease: granted
+          ? () async {
+              _held.removeWhere((_, existing) => identical(existing, lease));
+              await _endRaw(normalized, holder);
+            }
+          : null,
+    );
+    if (granted) {
+      _held[key] = lease;
+    }
+    return lease;
+  }
+
+  @override
+  Future<ScopedAccessLease> holdExclusive(
+    String path, {
+    required String holder,
+  }) async {
+    final normalized = normalizePath(path);
+    final targetKey = _key(holder, normalized);
+    final lease = await hold(normalized, holder: holder);
+
+    final staleKeys = _held.entries
+        .where((e) => e.value.holder == holder && e.key != targetKey)
+        .map((e) => e.key)
+        .toList(growable: false);
+    for (final key in staleKeys) {
+      final stale = _held.remove(key);
+      if (stale != null) {
+        await stale.release();
+      }
+    }
+    return lease;
+  }
+
+  @override
+  Future<void> release(String path, {required String holder}) async {
+    final normalized = normalizePath(path);
+    final lease = _held.remove(_key(holder, normalized));
+    if (lease != null) {
+      await lease.release();
+    }
+  }
+
+  @override
+  Future<void> releaseHolder(String holder) async {
+    final keys = _held.entries
+        .where((e) => e.value.holder == holder)
+        .map((e) => e.key)
+        .toList(growable: false);
+    for (final key in keys) {
+      final lease = _held.remove(key);
+      if (lease != null) {
+        await lease.release();
+      }
+    }
+  }
+
+  @override
+  bool isHeld(String path, {required String holder}) =>
+      _held.containsKey(_key(holder, normalizePath(path)));
+
+  @override
+  Set<String> heldPaths({required String holder}) => _held.values
+      .where((lease) => lease.holder == holder)
+      .map((lease) => lease.path)
+      .toSet();
+
+  @override
+  Future<T> withReadAccess<T>(
+    String path,
+    Future<T> Function(String readableTarget) action,
+  ) async {
+    final norm = normalizePath(path);
+    return _withTransient(
+      <String>[norm],
+      ScopedAccessHolder.reader,
+      () => action(norm),
+    );
+  }
+
+  @override
+  Future<T> withReadAccessMany<T>(
+    List<String> paths,
+    Future<T> Function(Map<String, String> readableTargets) action,
+  ) async {
+    final normalized = paths.map(normalizePath).toList(growable: false);
+    final map = <String, String>{
+      for (var i = 0; i < paths.length; i++) paths[i]: normalized[i],
+    };
+    return _withTransient(
+      normalized,
+      ScopedAccessHolder.reader,
+      () => action(map),
+    );
+  }
+
+  @override
+  Future<T> withWriteAccess<T>(
+    Iterable<String> paths,
+    Future<T> Function() action,
+  ) {
+    return _withTransient(paths, ScopedAccessHolder.writer, action);
+  }
+
+  Future<T> _withTransient<T>(
+    Iterable<String> paths,
+    String holder,
+    Future<T> Function() body,
+  ) async {
+    final acquired = <String>[];
+    try {
+      for (final raw in paths) {
+        if (raw.isEmpty || !_isLocalFilePath(raw)) continue;
+        final path = normalizePath(raw);
+        if (await _beginRaw(path, holder)) {
+          acquired.add(path);
+        }
+      }
+      return await body();
+    } finally {
+      for (final path in acquired) {
+        await _endRaw(path, holder);
+      }
+    }
+  }
+
+  Future<bool> _beginRaw(String path, String holder) async {
+    try {
+      return await _hostApi.beginScopedAccess(path, holder);
+    } catch (e) {
+      debugPrint('[ScopedFileAccess] beginScopedAccess failed ($path): $e');
+      return false;
+    }
+  }
+
+  Future<void> _endRaw(String path, String holder) async {
+    try {
+      await _hostApi.endScopedAccess(path, holder);
+    } catch (_) {}
+  }
+
+  @override
+  Future<String> resolveReadableUri(String path) async => normalizePath(path);
+
+  @override
+  Future<List<String>> drainPendingOpenedFiles() async {
+    try {
+      return await _hostApi.drainPendingOpenedFiles();
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  @override
+  void attachOpenedFilesHandler(void Function(List<String> paths) handler) {
+    AppleOpenedFilesFlutterApi.setUp(_AppleOpenedFilesHandler(handler));
+  }
+}

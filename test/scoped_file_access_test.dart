@@ -1,28 +1,101 @@
-import 'package:flutter_test/flutter_test.dart';
-import 'package:scoped_file_access/scoped_file_access.dart';
-import 'package:scoped_file_access/scoped_file_access_pigeon.dart';
-import 'package:scoped_file_access/scoped_file_access_platform_interface.dart';
-import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+import 'dart:io';
+import 'dart:typed_data';
 
-class MockScopedFileAccessPlatform
-    with MockPlatformInterfaceMixin
-    implements ScopedFileAccessPlatform {
-  @override
-  Future<String?> getPlatformVersion() => Future.value('42');
-}
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:scoped_file_access/scoped_file_access.dart';
 
 void main() {
-  final initialPlatform = ScopedFileAccessPlatform.instance;
-
-  test('PigeonScopedFileAccess is the default instance', () {
-    expect(initialPlatform, isInstanceOf<PigeonScopedFileAccess>());
+  tearDown(() {
+    ScopedFileAccess.setBackendForTest(null);
   });
 
-  test('getPlatformVersion', () async {
-    ScopedFileAccess scopedFileAccessPlugin = ScopedFileAccess();
-    MockScopedFileAccessPlatform fakePlatform = MockScopedFileAccessPlatform();
-    ScopedFileAccessPlatform.instance = fakePlatform;
+  group('DesktopScopedFileAccessBackend & ScopedFileAccess facade', () {
+    late Directory tempRoot;
 
-    expect(await scopedFileAccessPlugin.getPlatformVersion(), '42');
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('sfa_desktop_test_');
+      ScopedFileAccess.setBackendForTest(DesktopScopedFileAccessBackend());
+    });
+
+    tearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('read/write string, bytes, exists, stat, listFiles, delete', () async {
+      final filePath = p.join(tempRoot.path, 'sub', 'sample.lrc');
+      expect(await ScopedFileAccess.exists(filePath), isFalse);
+
+      await ScopedFileAccess.writeString(filePath, '[00:01.00]hello');
+      expect(await ScopedFileAccess.exists(filePath), isTrue);
+      expect(
+        await ScopedFileAccess.directoryExists(p.join(tempRoot.path, 'sub')),
+        isTrue,
+      );
+      expect(
+        await ScopedFileAccess.readString(filePath),
+        '[00:01.00]hello',
+      );
+
+      final stat = await ScopedFileAccess.stat(filePath);
+      expect(stat, isNotNull);
+      expect(stat!.exists, isTrue);
+      expect(stat.isDirectory, isFalse);
+      expect(stat.size, greaterThan(0));
+
+      final listed = await ScopedFileAccess.listFiles(
+        tempRoot.path,
+        recursive: true,
+        extensions: ['lrc'],
+      );
+      expect(listed, [filePath]);
+
+      expect(await ScopedFileAccess.delete(filePath), isTrue);
+      expect(await ScopedFileAccess.exists(filePath), isFalse);
+    });
+
+    test('commitTempFile moves temp file atomically and handles collision', () async {
+      final tempFile = File(p.join(tempRoot.path, 'tmp_1.bin'));
+      await tempFile.writeAsBytes(Uint8List.fromList([1, 2, 3, 4]));
+
+      final target = p.join(tempRoot.path, 'out', 'track.flac');
+      await ScopedFileAccess.commitTempFile(tempFile.path, target);
+      expect(await tempFile.exists(), isFalse);
+      expect(await ScopedFileAccess.readBytes(target), [1, 2, 3, 4]);
+
+      final tempFile2 = File(p.join(tempRoot.path, 'tmp_2.bin'));
+      await tempFile2.writeAsBytes(Uint8List.fromList([5, 6]));
+      await ScopedFileAccess.commitTempFile(
+        tempFile2.path,
+        target,
+        overwrite: false,
+      );
+      expect(
+        await ScopedFileAccess.exists(
+          p.join(tempRoot.path, 'out', 'track (1).flac'),
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  test('DirectoryPickResult discriminates picked, cancelled, denied', () {
+    const cancelled = DirectoryPickResult.cancelled();
+    expect(cancelled.isCancelled, isTrue);
+    expect(cancelled.accessDenied, isFalse);
+    expect(cancelled.hasPath, isFalse);
+
+    const denied = DirectoryPickResult.denied();
+    expect(denied.isCancelled, isFalse);
+    expect(denied.accessDenied, isTrue);
+    expect(denied.hasPath, isFalse);
+
+    const picked = DirectoryPickResult.picked('/music');
+    expect(picked.isCancelled, isFalse);
+    expect(picked.accessDenied, isFalse);
+    expect(picked.hasPath, isTrue);
+    expect(picked.path, '/music');
   });
 }
