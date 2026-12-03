@@ -604,9 +604,19 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
     String targetPath,
     Future<T> Function(String writablePath) action, {
     bool overwrite = true,
+    bool atomic = false,
   }) {
     final norm = normalizePath(targetPath);
-    return withWriteAccess(<String>[norm], () => action(norm));
+    // 必须持父目录的租约，不能持文件：Apple 的 security-scoped bookmark 是按
+    // 用户授权的目录保存的，对目录内的单个文件路径 begin 会解析不到。
+    // 持目录也顺便覆盖了 stagedWrite 里的 commit 阶段。
+    final dir = p.dirname(norm);
+    return withWriteAccess(<String>[dir], () {
+      if (atomic) {
+        return stagedWrite(norm, action, overwrite: overwrite);
+      }
+      return action(norm);
+    });
   }
 
   @override

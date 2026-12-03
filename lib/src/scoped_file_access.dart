@@ -286,11 +286,22 @@ abstract final class ScopedFileAccess {
     String mode = 'r',
   }) => backend.withFileDescriptor(pathOrUri, action, mode: mode);
 
+  /// 安全写入 [targetPath]。
+  ///
+  /// [atomic] 为 `true` 时无条件走 staging + commit，保证目标路径不会留下半截
+  /// 文件（下载、导出场景用）；默认 `false` 表示「能直写就直写」，仅在目标不可
+  /// 直接写时（如 Android SAF 目录）才中转（转码场景用）。
   static Future<T> withWritableFile<T>(
     String targetPath,
     Future<T> Function(String writablePath) action, {
     bool overwrite = true,
-  }) => backend.withWritableFile(targetPath, action, overwrite: overwrite);
+    bool atomic = false,
+  }) => backend.withWritableFile(
+    targetPath,
+    action,
+    overwrite: overwrite,
+    atomic: atomic,
+  );
 
   static Future<List<String>> drainPendingOpenedFiles() =>
       backend.drainPendingOpenedFiles();

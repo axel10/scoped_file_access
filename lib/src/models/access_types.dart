@@ -74,7 +74,11 @@ abstract final class ScopedAccessHolder {
   static const String scanner = 'scanner';
   static const String playback = 'playback';
   static const String sharing = 'sharing';
+
+  /// 已不再由业务层使用：转码输出目录的租约现在由 `withWritableFile` 内部的
+  /// `_withTransient` 以 [writer] 名义持有。保留常量仅为兼容既有调用方。
   static const String converter = 'converter';
+
   static const String writer = 'writer';
   static const String reader = 'reader';
   static const String fallback = 'default';

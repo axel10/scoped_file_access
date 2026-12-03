@@ -612,28 +612,16 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
     String targetPath,
     Future<T> Function(String writablePath) action, {
     bool overwrite = true,
+    bool atomic = false,
   }) async {
-    if (!_isVirtualUri(targetPath) &&
+    // atomic 时跳过「能直写就直写」的捷径：目标是 SAF `content://` 或公有目录时
+    // 直写成功不代表进程崩溃后文件完整，必须走 staging + commit 才能保证不留半截。
+    if (!atomic &&
+        !_isVirtualUri(targetPath) &&
         (isAppPrivatePath(targetPath) || await posixCanWrite(targetPath))) {
       return action(targetPath);
     }
-
-    final ext = p.extension(targetPath);
-    final tempPath = '${await createStagingTempFilePath(prefix: 'write')}$ext';
-    try {
-      final result = await action(tempPath);
-      if (await File(tempPath).exists()) {
-        await commitTempFile(tempPath, targetPath, overwrite: overwrite);
-      }
-      return result;
-    } finally {
-      try {
-        final temp = File(tempPath);
-        if (await temp.exists()) {
-          await temp.delete();
-        }
-      } catch (_) {}
-    }
+    return stagedWrite(targetPath, action, overwrite: overwrite);
   }
 
   @override

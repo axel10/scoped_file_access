@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../models/access_types.dart';
 
@@ -316,11 +317,58 @@ abstract class ScopedFileAccessBackend {
     }
   }
 
+  /// Writes [targetPath] through [action].
+  ///
+  /// [atomic] 语义区分（调用方必须理解，别混用）：
+  /// - `false`（默认）：解决「目标可能写不进去」。可直写就直写，否则走 staging。
+  ///   适用于转码这类「失败就不产出」的场景。
+  /// - `true`：解决「目标不能留半截」。无条件 staging + commit，目标路径要么是
+  ///   旧内容、要么是完整新内容。适用于下载、导出这类「中途失败会留下坏文件」
+  ///   的场景。
   Future<T> withWritableFile<T>(
     String targetPath,
     Future<T> Function(String writablePath) action, {
     bool overwrite = true,
-  }) => action(targetPath);
+    bool atomic = false,
+  }) async {
+    if (!atomic) return action(targetPath);
+    return stagedWrite(targetPath, action, overwrite: overwrite);
+  }
+
+  /// 无条件 staging 写入：先写到临时路径，[action] 成功后 commit，失败或异常时清理。
+  ///
+  /// 保留目标文件的扩展名，因为下游（ffmpeg / TagLib）依赖扩展名推断容器格式。
+  Future<T> stagedWrite<T>(
+    String targetPath,
+    Future<T> Function(String writablePath) action, {
+    bool overwrite = true,
+  }) async {
+    final ext = p.extension(targetPath);
+    final tempPath = '${await createStagingTempFilePath(prefix: 'write')}$ext';
+    try {
+      final result = await action(tempPath);
+      if (await File(tempPath).exists()) {
+        await commitTempFile(tempPath, targetPath, overwrite: overwrite);
+      }
+      return result;
+    } finally {
+      try {
+        final temp = File(tempPath);
+        if (await temp.exists()) {
+          await temp.delete();
+        }
+      } catch (_) {}
+    }
+  }
+
+  /// 在应用临时目录中分配一个 staging 路径（不创建文件）。
+  Future<String> createStagingTempFilePath({String prefix = 'scoped_tmp'}) async {
+    final tempDir = await getTemporaryDirectory();
+    return p.join(
+      tempDir.path,
+      '${prefix}_${DateTime.now().microsecondsSinceEpoch}',
+    );
+  }
 
   // ---------------------------------------------------------------------------
   // External Open Events (primarily iOS scene openURLContexts)

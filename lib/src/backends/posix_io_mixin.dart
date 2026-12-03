@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import '../models/access_types.dart';
 
@@ -189,14 +188,6 @@ mixin PosixIoMixin {
       } catch (_) {}
       rethrow;
     }
-  }
-
-  Future<String> createStagingTempFilePath({String prefix = 'scoped_tmp'}) async {
-    final tempDir = await getTemporaryDirectory();
-    return p.join(
-      tempDir.path,
-      '${prefix}_${DateTime.now().microsecondsSinceEpoch}',
-    );
   }
 
   Future<bool> posixCanWrite(String path) async {
