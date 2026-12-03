@@ -34,6 +34,16 @@ Object? _extractReplyValueOrThrow(
   return replyList.firstOrNull;
 }
 
+
+List<Object?> wrapResponse({Object? result, PlatformException? error, bool empty = false}) {
+  if (empty) {
+    return <Object?>[];
+  }
+  if (error == null) {
+    return <Object?>[result];
+  }
+  return <Object?>[error.code, error.message, error.details];
+}
 bool _deepEquals(Object? a, Object? b) {
   if (identical(a, b)) {
     return true;
@@ -770,5 +780,63 @@ class AndroidSafHostApi {
     )
     ;
     return (pigeonVar_replyValue! as Map<Object?, Object?>).cast<String, String?>();
+  }
+
+  /// 取走「外部应用用 Vynody 打开」的待处理文件路径。
+  ///
+  /// 插件自己在 `onAttachedToActivity` / `onNewIntent` 里收 intent，解析成可读
+  /// 路径后排队，所以调用方不需要（也不应该）自己处理 intent 或 content://。
+  Future<List<String>> drainPendingOpenedFiles() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.drainPendingOpenedFiles$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return (pigeonVar_replyValue! as List<Object?>).cast<String>();
+  }
+}
+
+/// 新的外部打开文件到达时由原生推给 Dart。
+abstract class AndroidOpenedFilesFlutterApi {
+  static const MessageCodec<Object?> pigeonChannelCodec = _PigeonCodec();
+
+  void onOpenedFiles(List<String> paths);
+
+  static void setUp(AndroidOpenedFilesFlutterApi? api, {
+    BinaryMessenger? binaryMessenger, 
+    String messageChannelSuffix = '',
+  }) 
+{
+    messageChannelSuffix = messageChannelSuffix.isNotEmpty ? '.$messageChannelSuffix' : '';
+    {
+      final pigeonVar_channel = BasicMessageChannel<Object?>(
+          'dev.flutter.pigeon.scoped_file_access.AndroidOpenedFilesFlutterApi.onOpenedFiles$messageChannelSuffix', pigeonChannelCodec,
+          binaryMessenger: binaryMessenger);
+      if (api == null) {
+        pigeonVar_channel.setMessageHandler(null);
+      } else {
+        pigeonVar_channel.setMessageHandler((Object? message) async {
+          final List<Object?> args = message! as List<Object?>;
+          final List<String> arg_paths = (args[0]! as List<Object?>).cast<String>();
+          try {
+            api.onOpenedFiles(arg_paths);
+            return wrapResponse(empty: true);
+          } on PlatformException catch (e) {
+            return wrapResponse(error: e);
+          }          catch (e) {
+            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
+          }
+        });
+      }
+    }
   }
 }

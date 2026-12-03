@@ -22,9 +22,31 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
 
   final AndroidSafHostApi _safApi;
   final AndroidSafGrantStore _grantStore;
+  void Function(List<String> paths)? _openedFilesHandler;
   bool? _cachedMediaReadPermission;
   DateTime? _mediaPermissionCachedAt;
   static const Duration _mediaPermissionCacheTtl = Duration(seconds: 10);
+
+  @override
+  Future<List<String>> drainPendingOpenedFiles() async {
+    try {
+      return await _safApi.drainPendingOpenedFiles();
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  @override
+  void attachOpenedFilesHandler(void Function(List<String> paths) handler) {
+    _openedFilesHandler = handler;
+    AndroidOpenedFilesFlutterApi.setUp(_AndroidOpenedFilesHandler(this));
+  }
+
+  /// 原生把新到达的外部文件推过来时调用（intent 由插件自己接）。
+  void handleOpenedFilesFromNative(List<String> paths) {
+    if (paths.isEmpty) return;
+    _openedFilesHandler?.call(paths);
+  }
 
   @override
   Future<bool> requestMediaReadPermission() async {
@@ -675,4 +697,14 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
           : null,
     );
   }
+}
+
+class _AndroidOpenedFilesHandler implements AndroidOpenedFilesFlutterApi {
+  _AndroidOpenedFilesHandler(this._backend);
+
+  final AndroidScopedFileAccessBackend _backend;
+
+  @override
+  void onOpenedFiles(List<String> paths) =>
+      _backend.handleOpenedFilesFromNative(paths);
 }

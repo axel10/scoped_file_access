@@ -6,6 +6,16 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
   /// 进程级共享协调器：macOS 多窗口共用同一份持久化书签与作用域引用计数。
   static let sharedFileAccess = SecurityScopedFileAccessCoordinator()
 
+  /// 「用 Vynody 打开文件」的待投递队列。
+  ///
+  /// Finder 的 `openFiles` / `open urls` 可能在 Dart 侧挂上回调之前到达（冷启动），
+  /// 也可能在之后到达（应用已运行、用户双击文件）。前者需要排队等 drain，后者
+  /// 直接推送，所以两件事都要在插件里，业务层只消费路径。
+  private static let pendingOpenedPathsLock = NSLock()
+  private static var pendingOpenedPaths: [String] = []
+  private static var isOpenedFilesReady = false
+  private static var openedFilesFlutterApi: AppleOpenedFilesFlutterApi?
+
   let fileAccess: SecurityScopedFileAccessCoordinator
 
   public override convenience init() {
@@ -20,6 +30,7 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
   public static func register(with registrar: FlutterPluginRegistrar) {
     let instance = ScopedFileAccessPlugin()
     AppleFileAccessHostApiSetup.setUp(binaryMessenger: registrar.messenger, api: instance)
+    openedFilesFlutterApi = AppleOpenedFilesFlutterApi(binaryMessenger: registrar.messenger)
   }
 
   // MARK: - AppleFileAccessHostApi
@@ -121,7 +132,52 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
   }
 
   func drainPendingOpenedFiles() throws -> [String] {
-    return []
+    Self.pendingOpenedPathsLock.lock()
+    defer { Self.pendingOpenedPathsLock.unlock() }
+    Self.isOpenedFilesReady = true
+    let paths = Self.pendingOpenedPaths
+    Self.pendingOpenedPaths.removeAll()
+    return paths
+  }
+
+  /// 由 AppDelegate 在 `application(_:openFiles:)` / `open urls` 里调用。
+  ///
+  /// security scope 与 bookmark 登记都在这里完成，业务层只会拿到普通路径，
+  /// 不需要再事后补 `registerPersistentGrant`。
+  @discardableResult
+  public static func handleOpenedFileURLs(_ urls: [URL]) -> [String] {
+    var paths: [String] = []
+    for url in urls {
+      guard url.isFileURL else { continue }
+      let started = url.startAccessingSecurityScopedResource()
+      defer {
+        if started {
+          url.stopAccessingSecurityScopedResource()
+        }
+      }
+      _ = sharedFileAccess.registerPersistentAccess(for: url)
+      paths.append(url.standardizedFileURL.resolvingSymlinksInPath().path)
+    }
+    notifyOpenedPaths(paths)
+    return paths
+  }
+
+  private static func notifyOpenedPaths(_ paths: [String]) {
+    guard !paths.isEmpty else { return }
+    var targetApi: AppleOpenedFilesFlutterApi?
+    pendingOpenedPathsLock.lock()
+    if isOpenedFilesReady, let api = openedFilesFlutterApi {
+      targetApi = api
+    } else {
+      pendingOpenedPaths.append(contentsOf: paths)
+    }
+    pendingOpenedPathsLock.unlock()
+
+    if let targetApi {
+      Task { @MainActor in
+        try? await targetApi.onOpenedFiles(paths: paths)
+      }
+    }
   }
 
   private static func isDirectoryReadable(path: String) -> Bool {

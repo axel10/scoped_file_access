@@ -175,4 +175,17 @@ abstract class AndroidSafHostApi {
 
   @async
   Map<String, String?> requestWritePermissions(List<String> urisOrPaths);
+
+  /// 取走「外部应用用 Vynody 打开」的待处理文件路径。
+  ///
+  /// 插件自己在 `onAttachedToActivity` / `onNewIntent` 里收 intent，解析成可读
+  /// 路径后排队，所以调用方不需要（也不应该）自己处理 intent 或 content://。
+  @async
+  List<String> drainPendingOpenedFiles();
+}
+
+/// 新的外部打开文件到达时由原生推给 Dart。
+@FlutterApi()
+abstract class AndroidOpenedFilesFlutterApi {
+  void onOpenedFiles(List<String> paths);
 }

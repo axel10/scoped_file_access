@@ -21,6 +21,9 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 private object AndroidApiPigeonUtils {
 
+  fun createConnectionError(channelName: String): FlutterError {
+    return FlutterError("channel-error",  "Unable to establish connection on channel: '$channelName'.", "")  }
+
   fun wrapResult(result: Any?): List<Any?> {
     return listOf(result)
   }
@@ -455,6 +458,13 @@ interface AndroidSafHostApi {
    */
   suspend fun requestMediaReadPermission(): Boolean
   suspend fun requestWritePermissions(urisOrPaths: List<String>): Map<String, String?>
+  /**
+   * 取走「外部应用用 Vynody 打开」的待处理文件路径。
+   *
+   * 插件自己在 `onAttachedToActivity` / `onNewIntent` 里收 intent，解析成可读
+   * 路径后排队，所以调用方不需要（也不应该）自己处理 intent 或 content://。
+   */
+  suspend fun drainPendingOpenedFiles(): List<String>
 
   companion object {
     /** The codec used by AndroidSafHostApi. */
@@ -900,6 +910,55 @@ interface AndroidSafHostApi {
         } else {
           channel.setMessageHandler(null)
         }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.drainPendingOpenedFiles$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.drainPendingOpenedFiles())
+              } catch (exception: Throwable) {
+                AndroidApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+    }
+  }
+}
+/**
+ * 新的外部打开文件到达时由原生推给 Dart。
+ *
+ * Generated class from Pigeon that represents Flutter messages that can be called from Kotlin.
+ */
+class AndroidOpenedFilesFlutterApi(private val binaryMessenger: BinaryMessenger, private val messageChannelSuffix: String = "") {
+  companion object {
+    /** The codec used by AndroidOpenedFilesFlutterApi. */
+    val codec: MessageCodec<Any?> by lazy {
+      AndroidApiPigeonCodec()
+    }
+  }
+  suspend fun onOpenedFiles(pathsArg: List<String>)
+{
+    val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
+    return suspendCancellableCoroutine { continuation ->
+      val channelName = "dev.flutter.pigeon.scoped_file_access.AndroidOpenedFilesFlutterApi.onOpenedFiles$separatedMessageChannelSuffix"
+      val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
+      channel.send(listOf(pathsArg)) {
+        if (it is List<*>) {
+          if (it.size > 1) {
+            continuation.resumeWithException(FlutterError(it[0] as String, it[1] as String, it[2] as String?))
+          } else {
+            continuation.resume(Unit)
+          }
+        } else {
+          continuation.resumeWithException(AndroidApiPigeonUtils.createConnectionError(channelName))
+        } 
       }
     }
   }

@@ -12,6 +12,7 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -21,7 +22,11 @@ import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.PluginRegistry
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -55,15 +60,31 @@ class ScopedFileAccessPlugin :
     private var pendingReadPermissionContinuation: CancellableContinuation<Boolean>? = null
     private val activeReadStreams = ConcurrentHashMap<String, InputStream>()
 
+    // --- 「用 Vynody 打开文件」-------------------------------------------------
+    // intent 由插件自己接：启动 intent 在 onAttachedToActivity 读，运行中到达的
+    // 走 addOnNewIntentListener。解析成可读路径后排队或推给 Dart。
+    private var openedFilesApi: AndroidOpenedFilesFlutterApi? = null
+    private var openedFilesScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val pendingOpenedPaths = mutableListOf<String>()
+    private var isOpenedFilesReady = false
+    /** 启动 intent 的对象身份。配置变更会用同一个 Intent 重新 attach，靠它去重。 */
+    private var lastLaunchIntentIdentity: Int? = null
+    private var newIntentListener: ((Intent) -> Boolean)? = null
+
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
         AndroidSafHostApi.setUp(binding.binaryMessenger, this)
+        openedFilesApi = AndroidOpenedFilesFlutterApi(binding.binaryMessenger)
+        // engine 可能被 detach 后再 attach（add-to-app / 重建），每次重建 scope。
+        openedFilesScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         AndroidSafHostApi.setUp(binding.binaryMessenger, null)
         activeReadStreams.values.forEach { stream -> runCatching { stream.close() } }
         activeReadStreams.clear()
+        openedFilesApi = null
+        openedFilesScope.cancel()
         context = null
     }
 
@@ -72,9 +93,11 @@ class ScopedFileAccessPlugin :
         activityBinding = binding
         binding.addActivityResultListener(this)
         binding.addRequestPermissionsResultListener(this)
+        attachOpenedFilesIntents(binding)
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
+        detachOpenedFilesIntents()
         activityBinding?.removeActivityResultListener(this)
         activityBinding?.removeRequestPermissionsResultListener(this)
         activityBinding = null
@@ -86,9 +109,11 @@ class ScopedFileAccessPlugin :
         activityBinding = binding
         binding.addActivityResultListener(this)
         binding.addRequestPermissionsResultListener(this)
+        attachOpenedFilesIntents(binding)
     }
 
     override fun onDetachedFromActivity() {
+        detachOpenedFilesIntents()
         activityBinding?.removeActivityResultListener(this)
         activityBinding?.removeRequestPermissionsResultListener(this)
         activityBinding = null
@@ -850,4 +875,249 @@ class ScopedFileAccessPlugin :
             }
         }.getOrNull()
     }
+    // --- 外部打开文件 ---------------------------------------------------------
+
+    override suspend fun drainPendingOpenedFiles(): List<String> {
+        isOpenedFilesReady = true
+        synchronized(pendingOpenedPaths) {
+            val paths = pendingOpenedPaths.toList()
+            pendingOpenedPaths.clear()
+            return paths
+        }
+    }
+
+    private fun attachOpenedFilesIntents(binding: ActivityPluginBinding) {
+        // 只认「打开文件」这一类 intent。返回 true 表示已消费：Flutter 分发
+        // new intent 时会停下，所以不能对所有 intent 都返回 true，否则会把
+        // 别的插件的 intent（媒体按键、深链等）吞掉。
+        val listener: (Intent) -> Boolean = { intent ->
+            if (!isOpenFileIntent(intent)) {
+                false
+            } else {
+                dispatchOpenedIntent(intent)
+                true
+            }
+        }
+        newIntentListener = listener
+        binding.addOnNewIntentListener(listener)
+        maybeHandleLaunchIntent(binding.activity.intent)
+    }
+
+    private fun detachOpenedFilesIntents() {
+        val listener = newIntentListener ?: return
+        activityBinding?.removeOnNewIntentListener(listener)
+        newIntentListener = null
+    }
+
+    /**
+     * 冷启动那一次 intent。
+     *
+     * 配置变更会让同一个 Intent 实例重新 attach 一次，所以按**对象身份**去重。
+     * 不能用「action + uri 相同」去重，否则用户连续两次打开同一个文件时第二次会被吞掉。
+     */
+    private fun maybeHandleLaunchIntent(intent: Intent?) {
+        if (intent == null || !isOpenFileIntent(intent)) return
+        val identity = System.identityHashCode(intent)
+        if (identity == lastLaunchIntentIdentity) return
+        lastLaunchIntentIdentity = identity
+        dispatchOpenedIntent(intent)
+    }
+
+    private fun isOpenFileIntent(intent: Intent): Boolean = when (intent.action) {
+        Intent.ACTION_VIEW,
+        Intent.ACTION_EDIT,
+        Intent.ACTION_SEND,
+        Intent.ACTION_SEND_MULTIPLE,
+        -> true
+        else -> false
+    }
+
+    private fun dispatchOpenedIntent(intent: Intent) {
+        if (!isOpenFileIntent(intent)) return
+        val uris = collectIntentUris(intent)
+        if (uris.isEmpty()) return
+        openedFilesScope.launch {
+            val paths = ArrayList<String>(uris.size)
+            for (uri in uris) {
+                val path = runCatching { resolveUriToReadablePath(uri) }.getOrNull()
+                if (!path.isNullOrBlank() && !paths.contains(path)) {
+                    paths.add(path)
+                }
+            }
+            if (paths.isEmpty()) return@launch
+            deliverOpenedPaths(paths)
+        }
+    }
+
+    private suspend fun deliverOpenedPaths(paths: List<String>) {
+        val api = openedFilesApi
+        if (api == null || !isOpenedFilesReady) {
+            synchronized(pendingOpenedPaths) { pendingOpenedPaths.addAll(paths) }
+            return
+        }
+        withContext(Dispatchers.Main) {
+            runCatching { api.onOpenedFiles(paths) }
+        }
+    }
+
+    private fun collectIntentUris(intent: Intent): List<Uri> {
+        val uris = LinkedHashSet<Uri>()
+        intent.data?.let { uris.add(it) }
+
+        if (intent.action == Intent.ACTION_SEND) {
+            val stream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+            stream?.let { uris.add(it) }
+        }
+
+        if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            val streams = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+            streams?.forEach { uris.add(it) }
+        }
+
+        intent.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) {
+                clip.getItemAt(index).uri?.let { uris.add(it) }
+            }
+        }
+        return uris.toList()
+    }
+
+    /**
+     * 把外部给的 URI 变成应用能直接读的路径。
+     *
+     * 优先还原真实路径（MediaStore / externalstorage 文档），实在拿不到才把流拷进
+     * `cacheDir/external_opened` 兜底。调用方（Dart）只消费路径，不需要知道这里
+     * 走过哪条分支。
+     */
+    private fun resolveUriToReadablePath(uri: Uri): String? {
+        val ctx = context ?: return null
+
+        if (uri.scheme == "file") {
+            val path = uri.path ?: return null
+            val file = File(path)
+            return if (file.exists() && file.canRead()) file.absolutePath else null
+        }
+
+        if (uri.scheme != "content") return null
+
+        // 1. SAF 文档
+        if (DocumentsContract.isDocumentUri(ctx, uri)) {
+            when (uri.authority) {
+                "com.android.externalstorage.documents" -> {
+                    val docId = DocumentsContract.getDocumentId(uri)
+                    val split = docId.split(":")
+                    if (split.isNotEmpty()) {
+                        val type = split[0]
+                        val relative = if (split.size > 1) split[1] else ""
+                        val file = if (type.equals("primary", ignoreCase = true)) {
+                            File(Environment.getExternalStorageDirectory(), relative)
+                        } else {
+                            File("/storage/$type/$relative")
+                        }
+                        if (file.exists() && file.canRead()) return file.absolutePath
+                    }
+                }
+                "com.android.providers.media.documents" -> {
+                    val docId = DocumentsContract.getDocumentId(uri)
+                    val split = docId.split(":")
+                    val id = if (split.size > 1) split[1] else docId
+                    queryMediaDataPath(
+                        ctx,
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        "${MediaStore.Audio.Media._ID}=?",
+                        arrayOf(id),
+                    )?.let { return it }
+                }
+            }
+        }
+
+        // 2. 直接是 MediaStore 的 uri
+        if (uri.authority?.contains("media") == true) {
+            queryMediaDataPath(
+                ctx,
+                uri,
+                null,
+                null,
+            )?.let { return it }
+        }
+
+        // 3. uri 里直接带 /storage/ 路径（部分第三方文件管理器这么给）
+        val decoded = Uri.decode(uri.toString())
+        val storageIndex = decoded.indexOf("/storage/")
+        if (storageIndex != -1) {
+            val candidate = File(decoded.substring(storageIndex))
+            if (candidate.exists() && candidate.canRead()) return candidate.absolutePath
+        }
+
+        // 4. 兜底：把内容拷进 cacheDir，返回副本路径
+        return copyUriToOpenedCache(ctx, uri)
+    }
+
+    private fun queryMediaDataPath(
+        ctx: Context,
+        contentUri: Uri,
+        selection: String?,
+        selectionArgs: Array<String>?,
+    ): String? = runCatching {
+        ctx.contentResolver.query(
+            contentUri,
+            arrayOf(MediaStore.Audio.Media.DATA),
+            selection,
+            selectionArgs,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                if (index != -1) {
+                    val dataPath = cursor.getString(index)
+                    if (!dataPath.isNullOrBlank() && File(dataPath).exists()) dataPath else null
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
+
+    private fun copyUriToOpenedCache(ctx: Context, uri: Uri): String? {
+        val displayName = queryDisplayName(ctx, uri) ?: uri.lastPathSegment ?: "opened_${System.currentTimeMillis()}"
+        val fileName = if (displayName.contains(".")) displayName else "$displayName.mp3"
+        val cacheFolder = File(ctx.cacheDir, "external_opened")
+        if (!cacheFolder.exists() && !cacheFolder.mkdirs()) return null
+        val destFile = File(cacheFolder, fileName)
+        return runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output -> input.copyTo(output) }
+            }
+            if (destFile.exists() && destFile.length() > 0) destFile.absolutePath else null
+        }.getOrNull()
+    }
+
+    private fun queryDisplayName(ctx: Context, uri: Uri): String? = runCatching {
+        ctx.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index != -1) cursor.getString(index) else null
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
 }
