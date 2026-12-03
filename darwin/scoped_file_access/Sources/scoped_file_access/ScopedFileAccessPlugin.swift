@@ -1,16 +1,26 @@
+#if os(iOS)
 import Flutter
 import UIKit
+#elseif os(macOS)
+import Cocoa
+import FlutterMacOS
+#endif
 import UniformTypeIdentifiers
 
 public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHostApi {
-  /// 进程级共享协调器：iOS/macOS 多场景共享同一份持久化书签与作用域计数。
+  /// 进程级共享协调器：iOS/macOS 多场景/多窗口共用同一份持久化书签与作用域引用计数。
   static let sharedFileAccess = SecurityScopedFileAccessCoordinator()
 
+  /// 「用 Vynody 打开文件」的待投递队列。
+  ///
+  /// 系统的外部文件打开回调可能在 Dart 侧挂上回调之前到达（冷启动），
+  /// 也可能在之后到达（应用已运行、用户双击/分享文件）。前者需要排队等 drain，后者
+  /// 直接推送，所以两件事都要在插件里，业务层只消费路径。
   private static let pendingOpenedPathsLock = NSLock()
   private static var pendingOpenedPaths: [String] = []
   private static var isOpenedFilesReady = false
+  private static var openedFilesFlutterApi: AppleOpenedFilesFlutterApi?
 
-  private var openedFilesFlutterApi: AppleOpenedFilesFlutterApi?
   let fileAccess: SecurityScopedFileAccessCoordinator
 
   public override convenience init() {
@@ -22,24 +32,34 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
     super.init()
   }
 
+  #if os(iOS)
   private enum ActivePickerMode {
     case directory(CheckedContinuation<AppleDirectoryPickResult, Never>)
     case files(CheckedContinuation<[String]?, Never>)
   }
 
   private var activePickerMode: ActivePickerMode?
+  #endif
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let instance = ScopedFileAccessPlugin()
-    instance.openedFilesFlutterApi = AppleOpenedFilesFlutterApi(binaryMessenger: registrar.messenger())
-    AppleFileAccessHostApiSetup.setUp(binaryMessenger: registrar.messenger(), api: instance)
+    #if os(iOS)
+    let messenger = registrar.messenger()
+    openedFilesFlutterApi = AppleOpenedFilesFlutterApi(binaryMessenger: messenger)
+    AppleFileAccessHostApiSetup.setUp(binaryMessenger: messenger, api: instance)
     registrar.addSceneDelegate(instance)
+    #elseif os(macOS)
+    let messenger = registrar.messenger
+    AppleFileAccessHostApiSetup.setUp(binaryMessenger: messenger, api: instance)
+    openedFilesFlutterApi = AppleOpenedFilesFlutterApi(binaryMessenger: messenger)
+    #endif
   }
 
   // MARK: - AppleFileAccessHostApi
 
   @MainActor
   func pickAndAuthorizeDirectory() async -> AppleDirectoryPickResult {
+    #if os(iOS)
     guard activePickerMode == nil else {
       return AppleDirectoryPickResult(path: nil, denied: false)
     }
@@ -57,19 +77,41 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
       self.activePickerMode = .directory(continuation)
       topVC.present(picker, animated: true)
     }
+    #elseif os(macOS)
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.allowsMultipleSelection = false
+    panel.canCreateDirectories = true
+
+    let response = panel.runModal()
+    guard response == .OK, let url = panel.url else {
+      return AppleDirectoryPickResult(path: nil, denied: false)
+    }
+
+    let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+    guard Self.isDirectoryReadable(path: path) else {
+      return AppleDirectoryPickResult(path: nil, denied: true)
+    }
+
+    _ = fileAccess.registerPersistentAccess(for: url)
+    return AppleDirectoryPickResult(path: path, denied: false)
+    #endif
   }
 
   @MainActor
   func pickAndAuthorizeFiles(extensions: [String]?, allowMultiple: Bool) async -> [String]? {
-    guard activePickerMode == nil else {
-      return nil
-    }
-
     let mappedTypes = (extensions ?? [])
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
       .map { $0.hasPrefix(".") ? String($0.dropFirst()) : $0 }
       .filter { !$0.isEmpty }
       .compactMap { UTType(filenameExtension: $0) }
+
+    #if os(iOS)
+    guard activePickerMode == nil else {
+      return nil
+    }
+
     let contentTypes = mappedTypes.isEmpty ? [UTType.item] : mappedTypes
 
     return await withCheckedContinuation { continuation in
@@ -85,6 +127,28 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
       self.activePickerMode = .files(continuation)
       topVC.present(picker, animated: true)
     }
+    #elseif os(macOS)
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = allowMultiple
+    if !mappedTypes.isEmpty {
+      panel.allowedContentTypes = mappedTypes
+    }
+
+    let response = panel.runModal()
+    guard response == .OK else {
+      return nil
+    }
+
+    var pickedPaths: [String] = []
+    for url in panel.urls {
+      guard url.isFileURL else { continue }
+      _ = fileAccess.registerPersistentAccess(for: url)
+      pickedPaths.append(url.standardizedFileURL.resolvingSymlinksInPath().path)
+    }
+    return pickedPaths.isEmpty ? nil : pickedPaths
+    #endif
   }
 
   func registerPersistentAccess(path: String) throws -> Bool {
@@ -128,8 +192,72 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
     return paths
   }
 
+  // MARK: - Opened Files
+
+  /// 由 AppDelegate 在 `application(_:openFiles:)` / `open urls` 里调用。
+  ///
+  /// security scope 与 bookmark 登记都在这里完成，业务层只会拿到普通路径，
+  /// 不需要再事后补 `registerPersistentGrant`。
+  @discardableResult
+  public static func handleOpenedFileURLs(_ urls: [URL]) -> [String] {
+    handleOpenedFileURLs(urls, using: sharedFileAccess)
+  }
+
+  @discardableResult
+  func handleOpenedFileURLs(_ urls: [URL]) -> [String] {
+    Self.handleOpenedFileURLs(urls, using: fileAccess)
+  }
+
+  private static func handleOpenedFileURLs(
+    _ urls: [URL],
+    using coordinator: SecurityScopedFileAccessCoordinator
+  ) -> [String] {
+    var paths: [String] = []
+    for url in urls {
+      guard url.isFileURL else { continue }
+      let started = url.startAccessingSecurityScopedResource()
+      defer {
+        if started {
+          url.stopAccessingSecurityScopedResource()
+        }
+      }
+      _ = coordinator.registerPersistentAccess(for: url)
+      paths.append(url.standardizedFileURL.resolvingSymlinksInPath().path)
+    }
+    notifyOpenedPaths(paths)
+    return paths
+  }
+
+  private static func notifyOpenedPaths(_ paths: [String]) {
+    guard !paths.isEmpty else { return }
+    var targetApi: AppleOpenedFilesFlutterApi?
+    pendingOpenedPathsLock.lock()
+    if isOpenedFilesReady, let api = openedFilesFlutterApi {
+      targetApi = api
+    } else {
+      pendingOpenedPaths.append(contentsOf: paths)
+    }
+    pendingOpenedPathsLock.unlock()
+
+    if let targetApi {
+      Task { @MainActor in
+        try? await targetApi.onOpenedFiles(paths: paths)
+      }
+    }
+  }
+
+  #if DEBUG
+  static func debugResetPendingOpenedPathsForTest() {
+    pendingOpenedPathsLock.lock()
+    pendingOpenedPaths.removeAll()
+    isOpenedFilesReady = false
+    pendingOpenedPathsLock.unlock()
+  }
+  #endif
+
   // MARK: - Helpers
 
+  #if os(iOS)
   private static func findTopViewController() -> UIViewController? {
     var topVC: UIViewController?
     if let scene = UIApplication.shared.connectedScenes
@@ -145,6 +273,7 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
     }
     return topVC
   }
+  #endif
 
   private static func isDirectoryReadable(path: String) -> Bool {
     var isDir: ObjCBool = false
@@ -167,6 +296,7 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
   static func resolveDisplayName(for url: URL) -> String? {
     let standardized = url.standardizedFileURL.resolvingSymlinksInPath()
 
+    #if os(iOS)
     if let values = try? standardized.resourceValues(forKeys: [.localizedNameKey]),
        let localizedName = values.localizedName,
        !localizedName.isEmpty,
@@ -201,54 +331,25 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
     }
 
     return nil
-  }
-
-  #if DEBUG
-  static func debugResetPendingOpenedPathsForTest() {
-    pendingOpenedPathsLock.lock()
-    pendingOpenedPaths.removeAll()
-    isOpenedFilesReady = false
-    pendingOpenedPathsLock.unlock()
-  }
-  #endif
-
-  private func notifyOpenedPaths(_ paths: [String]) {
-    guard !paths.isEmpty else { return }
-    var targetApi: AppleOpenedFilesFlutterApi?
-    Self.pendingOpenedPathsLock.lock()
-    if Self.isOpenedFilesReady, let api = openedFilesFlutterApi {
-      targetApi = api
-    } else {
-      Self.pendingOpenedPaths.append(contentsOf: paths)
+    #else
+    if let values = try? standardized.resourceValues(forKeys: [.localizedNameKey]),
+       let localizedName = values.localizedName,
+       !localizedName.isEmpty,
+       localizedName != standardized.lastPathComponent {
+      return localizedName
     }
-    Self.pendingOpenedPathsLock.unlock()
 
-    if let targetApi {
-      Task { @MainActor in
-        try? await targetApi.onOpenedFiles(paths: paths)
-      }
+    let fmDisplayName = FileManager.default.displayName(atPath: standardized.path)
+    if !fmDisplayName.isEmpty, fmDisplayName != standardized.lastPathComponent {
+      return fmDisplayName
     }
-  }
 
-  @discardableResult
-  func handleOpenedFileURLs(_ urls: [URL]) -> [String] {
-    var paths: [String] = []
-    for url in urls {
-      guard url.isFileURL else { continue }
-      let started = url.startAccessingSecurityScopedResource()
-      defer {
-        if started {
-          url.stopAccessingSecurityScopedResource()
-        }
-      }
-      _ = fileAccess.registerPersistentAccess(for: url)
-      paths.append(url.standardizedFileURL.resolvingSymlinksInPath().path)
-    }
-    notifyOpenedPaths(paths)
-    return paths
+    return nil
+    #endif
   }
 }
 
+#if os(iOS)
 @available(iOS 13.0, *)
 extension ScopedFileAccessPlugin: FlutterSceneLifeCycleDelegate {
   public func scene(
@@ -324,3 +425,4 @@ extension ScopedFileAccessPlugin: UIDocumentPickerDelegate {
     }
   }
 }
+#endif

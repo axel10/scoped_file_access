@@ -6,7 +6,8 @@ import PackageDescription
 let package = Package(
     name: "scoped_file_access",
     platforms: [
-        .iOS("15.0")
+        .iOS("15.0"),
+        .macOS("12.0")
     ],
     products: [
         .library(name: "scoped-file-access", targets: ["scoped_file_access"])

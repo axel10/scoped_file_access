@@ -4,10 +4,8 @@ import 'package:pigeon/pigeon.dart';
   PigeonOptions(
     dartPackageName: 'scoped_file_access',
     dartOut: 'lib/src/apple_api.g.dart',
-    swiftOut: [
-      'ios/scoped_file_access/Sources/scoped_file_access/AppleApi.g.swift',
-      'macos/scoped_file_access/Sources/scoped_file_access/AppleApi.g.swift',
-    ],
+    swiftOut:
+        'darwin/scoped_file_access/Sources/scoped_file_access/AppleApi.g.swift',
   ),
 )
 class AppleDirectoryPickResult {

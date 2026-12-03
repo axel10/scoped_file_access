@@ -51,10 +51,12 @@ flutter:
         pluginClass: ScopedFileAccessPlugin
       ios:
         pluginClass: ScopedFileAccessPlugin
+        sharedDarwinSource: true
       linux:
         dartPluginClass: ScopedFileAccessLinux
       macos:
         pluginClass: ScopedFileAccessPlugin
+        sharedDarwinSource: true
       windows:
         dartPluginClass: ScopedFileAccessWindows
 
