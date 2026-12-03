@@ -258,9 +258,10 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
 
   @override
   Future<bool> registerPersistentGrant(String path) async {
-    if (path.isEmpty) return true;
+    final normalized = normalizePath(path);
+    if (normalized.isEmpty || !_isLocalFilePath(normalized)) return true;
     try {
-      return await _hostApi.registerPersistentAccess(normalizePath(path));
+      return await _hostApi.registerPersistentAccess(normalized);
     } catch (e) {
       debugPrint('[ScopedFileAccess] registerPersistentAccess failed: $e');
       return false;
@@ -489,6 +490,11 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
     required ScopedAccessHolder holder,
   }) {
     final normalized = normalizePath(path);
+    if (normalized.isEmpty || !_isLocalFilePath(normalized)) {
+      return Future<ScopedAccessLease>.value(
+        ScopedAccessLease(path: normalized, holder: holder, granted: true),
+      );
+    }
     final key = _key(holder, normalized);
 
     final existing = _held[key];
@@ -554,6 +560,10 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
     required ScopedAccessHolder holder,
   }) async {
     final normalized = normalizePath(path);
+    if (normalized.isEmpty || !_isLocalFilePath(normalized)) {
+      await releaseHolder(holder);
+      return ScopedAccessLease(path: normalized, holder: holder, granted: true);
+    }
     final targetKey = _key(holder, normalized);
     final lease = await hold(normalized, holder: holder);
 

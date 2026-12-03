@@ -349,15 +349,90 @@ class ScopedFileAccessPlugin :
         withContext(Dispatchers.IO) {
             val ctx = requireContext()
             val parsed = Uri.parse(uri)
-            val doc = DocumentFile.fromSingleUri(ctx, parsed) ?: return@withContext null
-            if (!doc.exists()) return@withContext null
-            AndroidSafStatResult(
-                exists = true,
-                isDirectory = doc.isDirectory,
-                size = if (doc.isDirectory) 0L else doc.length(),
-                lastModifiedMs = doc.lastModified(),
-            )
+            val doc = DocumentFile.fromSingleUri(ctx, parsed)
+            if (doc != null && doc.exists()) {
+                return@withContext AndroidSafStatResult(
+                    exists = true,
+                    isDirectory = doc.isDirectory,
+                    size = if (doc.isDirectory) 0L else doc.length(),
+                    lastModifiedMs = doc.lastModified(),
+                )
+            }
+            // Non-DocumentsContract content:// URIs (e.g. MediaStore) are not
+            // recognized by DocumentFile.fromSingleUri; fall back to
+            // ContentResolver query / AssetFileDescriptor.
+            statGenericContentUri(ctx, parsed)
         }
+
+    private fun statGenericContentUri(ctx: Context, parsed: Uri): AndroidSafStatResult? {
+        val resolver = ctx.contentResolver
+        val queried = runCatching {
+            resolver.query(
+                parsed,
+                arrayOf(OpenableColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                val modIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                    cursor.getLong(sizeIndex).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                val dateModSec = if (modIndex >= 0 && !cursor.isNull(modIndex)) {
+                    cursor.getLong(modIndex).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                AndroidSafStatResult(
+                    exists = true,
+                    isDirectory = false,
+                    size = size,
+                    lastModifiedMs = dateModSec * 1000L,
+                )
+            }
+        }.getOrNull()
+        if (queried != null) return queried
+
+        val sizeOnly = runCatching {
+            resolver.query(
+                parsed,
+                arrayOf(OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                    cursor.getLong(sizeIndex).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                AndroidSafStatResult(
+                    exists = true,
+                    isDirectory = false,
+                    size = size,
+                    lastModifiedMs = 0L,
+                )
+            }
+        }.getOrNull()
+        if (sizeOnly != null) return sizeOnly
+
+        return runCatching {
+            resolver.openAssetFileDescriptor(parsed, "r")?.use { afd ->
+                AndroidSafStatResult(
+                    exists = true,
+                    isDirectory = false,
+                    size = if (afd.length >= 0L) afd.length else 0L,
+                    lastModifiedMs = 0L,
+                )
+            }
+        }.getOrNull()
+    }
 
     override suspend fun deleteFile(treeUri: String, relativePath: String): Boolean =
         withContext(Dispatchers.IO) {

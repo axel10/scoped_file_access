@@ -233,6 +233,8 @@ abstract final class ScopedFileAccess {
     Encoding encoding = utf8,
   }) => backend.writeString(path, content, encoding: encoding);
 
+  static Future<bool> delete(String path) => backend.delete(path);
+
   // ---------------------------------------------------------------------------
   // Scoped Leases & Native Interop Bridge
   // ---------------------------------------------------------------------------
@@ -260,6 +262,22 @@ abstract final class ScopedFileAccess {
 
   static Set<String> heldPaths({required ScopedAccessHolder holder}) =>
       backend.heldPaths(holder: holder);
+
+  /// Synchronizes the active held paths for [holder] to match [desiredPaths],
+  /// releasing stale holds and acquiring missing ones. Returns paths whose
+  /// hold returned `granted == false`.
+  static Future<Set<String>> syncHeldPaths(
+    Iterable<String> desiredPaths, {
+    required ScopedAccessHolder holder,
+  }) => backend.syncHeldPaths(desiredPaths, holder: holder);
+
+  /// Provides an FFmpeg-compatible input string for [path]: local paths and
+  /// remote URLs are passed directly (with a read lease when needed), while
+  /// Android `content://` URIs are bridged through an auto-closed `pipe:<fd>`.
+  static Future<T> withFfmpegInput<T>(
+    String path,
+    Future<T> Function(String input) action,
+  ) => backend.withFfmpegInput(path, action);
 
   static Future<T> withReadAccess<T>(
     String path,

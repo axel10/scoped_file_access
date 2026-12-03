@@ -134,5 +134,61 @@ void main() {
       final migrated = await backend.syncGrants();
       expect(migrated, {'/old/container/Music': '/new/container/Music'});
     });
+
+    test('syncHeldPaths reconciles active holds for a holder', () async {
+      await backend.hold('/music/a', holder: ScopedAccessHolder.scanner);
+      await backend.hold('/music/b', holder: ScopedAccessHolder.scanner);
+
+      final failed = await backend.syncHeldPaths(
+        const ['/music/b', '/music/c'],
+        holder: ScopedAccessHolder.scanner,
+      );
+
+      expect(failed, isEmpty);
+      expect(
+        backend.heldPaths(holder: ScopedAccessHolder.scanner),
+        {'/music/b', '/music/c'},
+      );
+      expect(
+        hostApi.scopeEvents,
+        contains(('end', '/music/a', ScopedAccessHolder.scanner.id)),
+      );
+      expect(
+        hostApi.scopeEvents,
+        contains(('begin', '/music/c', ScopedAccessHolder.scanner.id)),
+      );
+    });
+
+    test('virtual URIs are no-op in hold, holdExclusive, registerPersistentGrant, and withReadAccess', () async {
+      await backend.hold('/music/a', holder: ScopedAccessHolder.playback);
+      hostApi.scopeEvents.clear();
+
+      final reg = await backend.registerPersistentGrant('https://example.com/a.mp3');
+      expect(reg, isTrue);
+
+      final lease = await backend.hold(
+        'ipod-library://item/item.mp3?id=1',
+        holder: ScopedAccessHolder.playback,
+      );
+      expect(lease.granted, isTrue);
+
+      final read = await backend.withReadAccess(
+        'subsonic://server/track/1',
+        (target) async => target,
+      );
+      expect(read, 'subsonic://server/track/1');
+      expect(hostApi.scopeEvents, isEmpty);
+
+      // holdExclusive with a remote URL releases previous local playback holds.
+      await backend.holdExclusive(
+        'https://example.com/stream.flac',
+        holder: ScopedAccessHolder.playback,
+      );
+      expect(backend.heldPaths(holder: ScopedAccessHolder.playback), isEmpty);
+      expect(
+        hostApi.scopeEvents,
+        contains(('end', '/music/a', ScopedAccessHolder.playback.id)),
+      );
+    });
   });
 }

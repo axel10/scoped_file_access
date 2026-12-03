@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_file_access/scoped_file_access.dart';
@@ -186,5 +187,68 @@ void main() {
     });
     expect(result, 42);
     expect(await File(target).readAsString(), 'hello');
+    expect(await ScopedFileAccess.delete(target), isTrue);
+    expect(await ScopedFileAccess.fileExists(target), isFalse);
   });
+
+  test('withFfmpegInput passes local paths directly and bridges content:// via pipe:<fd>', () async {
+    final backend = _FakeFfmpegBackend();
+    ScopedFileAccess.setBackendForTest(backend);
+    addTearDown(() => ScopedFileAccess.setBackendForTest(null));
+
+    final local = await ScopedFileAccess.withFfmpegInput(
+      '/music/a.flac',
+      (input) async => input,
+    );
+    expect(local, '/music/a.flac');
+
+    final remote = await ScopedFileAccess.withFfmpegInput(
+      'https://example.com/a.mp3',
+      (input) async => input,
+    );
+    expect(remote, 'https://example.com/a.mp3');
+
+    final saf = await ScopedFileAccess.withFfmpegInput(
+      'content://com.android.externalstorage.documents/document/1',
+      (input) async => input,
+    );
+    expect(saf, 'pipe:77');
+  });
+
+  test('createStagingTempFilePath produces unique paths in tight loops', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getTemporaryDirectory') {
+        return Directory.systemTemp.path;
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    final backend = DesktopScopedFileAccessBackend();
+    final paths = <String>{};
+    for (var i = 0; i < 10; i++) {
+      paths.add(await backend.createStagingTempFilePath(prefix: 'test'));
+    }
+    expect(paths.length, 10);
+  });
+}
+
+class _FakeFfmpegBackend extends DesktopScopedFileAccessBackend {
+  @override
+  Future<String> resolveReadableUri(String path) async => path;
+
+  @override
+  Future<T> withFileDescriptor<T>(
+    String pathOrUri,
+    Future<T> Function(int? fd) action, {
+    String mode = 'r',
+  }) async {
+    return action(77);
+  }
 }

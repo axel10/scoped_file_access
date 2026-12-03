@@ -275,6 +275,59 @@ abstract class ScopedFileAccessBackend {
   Set<String> heldPaths({required ScopedAccessHolder holder}) =>
       const <String>{};
 
+  /// Synchronizes the active held paths for [holder] to match [desiredPaths]:
+  /// releases any currently held paths not in [desiredPaths], and holds any
+  /// missing paths. Returns paths for which [hold] reported `granted == false`.
+  Future<Set<String>> syncHeldPaths(
+    Iterable<String> desiredPaths, {
+    required ScopedAccessHolder holder,
+  }) async {
+    final desired = desiredPaths
+        .map(normalizePath)
+        .where((path) => path.isNotEmpty)
+        .toSet();
+
+    final active = heldPaths(holder: holder);
+    for (final stale in active.where((path) => !desired.contains(path)).toList()) {
+      await release(stale, holder: holder);
+    }
+
+    final failed = <String>{};
+    for (final path in desired) {
+      if (isHeld(path, holder: holder)) continue;
+      final lease = await hold(path, holder: holder);
+      if (!lease.granted) {
+        failed.add(path);
+      }
+    }
+    return failed;
+  }
+
+  /// Provides an FFmpeg-compatible input string for [path]: local filesystem
+  /// paths and non-content URIs (e.g. `http://`) are passed directly (holding
+  /// a read lease when needed), while Android `content://` URIs are bridged
+  /// through an auto-closed `pipe:<fd>` descriptor.
+  Future<T> withFfmpegInput<T>(
+    String path,
+    Future<T> Function(String input) action,
+  ) {
+    return withNativeTarget(path, (target) async {
+      if (!target.isContentUri) {
+        return action(target.target);
+      }
+      return withFileDescriptor<T>(
+        target.target,
+        (fd) {
+          if (fd != null && fd >= 0) {
+            return action('pipe:$fd');
+          }
+          return action(target.target);
+        },
+        mode: 'r',
+      );
+    });
+  }
+
   Future<T> withReadAccess<T>(
     String path,
     Future<T> Function(String readableTarget) action,
@@ -399,12 +452,15 @@ abstract class ScopedFileAccessBackend {
     }
   }
 
+  static int _stagingSeq = 0;
+
   /// 在应用临时目录中分配一个 staging 路径（不创建文件）。
   Future<String> createStagingTempFilePath({String prefix = 'scoped_tmp'}) async {
     final tempDir = await getTemporaryDirectory();
+    final seq = _stagingSeq++;
     return p.join(
       tempDir.path,
-      '${prefix}_${DateTime.now().microsecondsSinceEpoch}',
+      '${prefix}_${DateTime.now().microsecondsSinceEpoch}_$seq',
     );
   }
 
