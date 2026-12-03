@@ -687,7 +687,12 @@ final class SecurityScopedFileAccessCoordinator {
     var started = false
     stateQueue.sync {
       if startedSecurityScope[key] != true {
-        guard scopeProvider.startAccessing(url) else { return }
+        guard scopeProvider.startAccessing(url) else {
+          #if DEBUG
+          NSLog("[ScopedFileAccess][DEBUG] startAccessing failed: scopeKey=%@ requestPath=%@ holder=%@", key, requestPath, holder)
+          #endif
+          return
+        }
         activeAccessURLs[key] = url
         startedSecurityScope[key] = true
       }
@@ -739,12 +744,12 @@ final class SecurityScopedFileAccessCoordinator {
     }()
 
     stateQueue.sync {
-      releaseAllAccessLocked(forKey: requestKey)
+      releaseAllAccessLocked(forKey: requestKey, reason: "forgetPersistentAccess")
       if let altKey {
-        releaseAllAccessLocked(forKey: altKey)
+        releaseAllAccessLocked(forKey: altKey, reason: "forgetPersistentAccess")
       }
       if let exactMatchedScopeKey {
-        releaseAllAccessLocked(forKey: exactMatchedScopeKey)
+        releaseAllAccessLocked(forKey: exactMatchedScopeKey, reason: "forgetPersistentAccess")
       }
 
       let activeKeys = Array(activeAccessHolders.keys)
@@ -752,7 +757,7 @@ final class SecurityScopedFileAccessCoordinator {
         if Self.isPath(activeKey, withinDirectory: requestKey) ||
             (altKey != nil && Self.isPath(activeKey, withinDirectory: altKey!)) ||
             (exactMatchedScopeKey != nil && Self.isPath(activeKey, withinDirectory: exactMatchedScopeKey!)) {
-          releaseAllAccessLocked(forKey: activeKey)
+          releaseAllAccessLocked(forKey: activeKey, reason: "forgetPersistentAccess:child")
         }
       }
     }
@@ -866,14 +871,17 @@ final class SecurityScopedFileAccessCoordinator {
 
     holders.removeValue(forKey: holder)
     if holders.isEmpty {
-      releaseAllAccessLocked(forKey: key)
+      releaseAllAccessLocked(forKey: key, reason: "lastHolderReleased:\(holder)")
     } else {
       activeAccessHolders[key] = holders
     }
   }
 
-  private func releaseAllAccessLocked(forKey key: String) {
+  private func releaseAllAccessLocked(forKey key: String, reason: String = "releaseAll") {
     if startedSecurityScope[key] == true, let url = activeAccessURLs[key] {
+      #if DEBUG
+      NSLog("[ScopedFileAccess][DEBUG] stopAccessing: scopeKey=%@ reason=%@", key, reason)
+      #endif
       scopeProvider.stopAccessing(url)
     }
 
