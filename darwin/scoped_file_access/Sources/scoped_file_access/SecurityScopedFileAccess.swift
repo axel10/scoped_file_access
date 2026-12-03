@@ -483,6 +483,13 @@ final class SecurityScopedFileAccessCoordinator {
   private var activeAccessHolders: [String: [String: HolderLeaseState]] = [:]
   private var activeAccessURLs: [String: URL] = [:]
   private var startedSecurityScope: [String: Bool] = [:]
+  /// 曾经 start 成功、但刷新时确认已不可用的作用域。
+  ///
+  /// 只把 [startedSecurityScope] 置为 false 还不删 holder 账本：holder 仍然
+  /// 「想要」这份授权，等下一次真正用到时（`retainAccess` / `syncHolderPaths`）
+  /// 重新 `startAccessing`。保留旧 URL 是为了在重开成功时把上一次的 start
+  /// 配对归还，避免计数叠加。
+  private var staleScopes: Set<String> = []
   /// requestPath → scopeKey for active sessions, avoiding redundant bookmark
   /// resolution on release and preventing refcount leaks if resolution fails.
   private var activeRequestScopeKeys: [String: String] = [:]
@@ -688,8 +695,12 @@ final class SecurityScopedFileAccessCoordinator {
           #if DEBUG
           NSLog("[ScopedFileAccess][DEBUG] startAccessing failed: scopeKey=%@ requestPath=%@ holder=%@", key, requestPath, holder)
           #endif
+          markScopeStaleLocked(forKey: key, reason: "retainAccess:startFailed")
           return
         }
+        // 刷新失败后重开：把刷新前那次 start 的句柄配对归还（系统已回收时是 no-op），
+        // 否则每次重试都会叠一层引用计数。
+        releaseStaleURLIfNeededLocked(forKey: key)
         activeAccessURLs[key] = url
         startedSecurityScope[key] = true
       }
@@ -787,9 +798,11 @@ final class SecurityScopedFileAccessCoordinator {
             #if DEBUG
             NSLog("[ScopedFileAccess][DEBUG] syncHolderPaths startAccessing failed: scopeKey=%@ holder=%@ gen=%lld", scopeKey, holder, generation)
             #endif
+            markScopeStaleLocked(forKey: scopeKey, reason: "syncHolderPaths:startFailed")
             failedPaths.append(contentsOf: rawPathsByScope[scopeKey] ?? [])
             continue
           }
+          releaseStaleURLIfNeededLocked(forKey: scopeKey)
           activeAccessURLs[scopeKey] = scopeURL
           startedSecurityScope[scopeKey] = true
         }
@@ -824,7 +837,11 @@ final class SecurityScopedFileAccessCoordinator {
 
   /// Re-resolves stored bookmarks and re-acquires security scopes for all
   /// currently active scopes (e.g. after returning from background).
-  /// Returns scope keys that failed to refresh.
+  ///
+  /// 刷新失败时**不撤销 holder**：holder 仍然需要这份授权，只是当前拿不到。
+  /// 把作用域标记为 stale 之后，下一次 `retainAccess` / `syncHolderPaths`
+  /// 会真正重试 `startAccessing`；若那时文件恢复可用，播放就能自愈。
+  /// 返回本次刷新失败的 scope keys。
   func refreshActiveScopes() -> [String] {
     let activeKeys = stateQueue.sync { Array(activeAccessURLs.keys) }
     var failedScopes: [String] = []
@@ -835,7 +852,7 @@ final class SecurityScopedFileAccessCoordinator {
       guard let freshTarget else {
         stateQueue.sync {
           if activeAccessHolders[scopeKey] != nil {
-            releaseAllAccessLocked(forKey: scopeKey, reason: "refreshActiveScopes:resolveFailed")
+            markScopeStaleLocked(forKey: scopeKey, reason: "refreshActiveScopes:resolveFailed")
           }
         }
         failedScopes.append(scopeKey)
@@ -848,7 +865,7 @@ final class SecurityScopedFileAccessCoordinator {
         #endif
         stateQueue.sync {
           if activeAccessHolders[scopeKey] != nil {
-            releaseAllAccessLocked(forKey: scopeKey, reason: "refreshActiveScopes:startFailed")
+            markScopeStaleLocked(forKey: scopeKey, reason: "refreshActiveScopes:startFailed")
           }
         }
         failedScopes.append(scopeKey)
@@ -860,12 +877,14 @@ final class SecurityScopedFileAccessCoordinator {
           scopeProvider.stopAccessing(freshTarget)
           return
         }
-        let oldURL = activeAccessURLs[scopeKey]
-        activeAccessURLs[scopeKey] = freshTarget
-        startedSecurityScope[scopeKey] = true
-        if let oldURL {
+        // 这里已经新 start 了一次，旧的（无论是否 stale）都要归还，保持净计数不变。
+        if staleScopes.contains(scopeKey) {
+          releaseStaleURLIfNeededLocked(forKey: scopeKey)
+        } else if let oldURL = activeAccessURLs[scopeKey] {
           scopeProvider.stopAccessing(oldURL)
         }
+        activeAccessURLs[scopeKey] = freshTarget
+        startedSecurityScope[scopeKey] = true
       }
     }
 
@@ -888,8 +907,9 @@ final class SecurityScopedFileAccessCoordinator {
       NSLog("[ScopedFileAccess][DEBUG] forceRefreshScope startAccessing failed: scopeKey=%@", scopeKey)
       #endif
       stateQueue.sync {
-        if startedSecurityScope[scopeKey] == true {
-          releaseAllAccessLocked(forKey: scopeKey, reason: "forceRefreshScope:startFailed")
+        // 别撤销 holder：调用方（播放引擎）下一步就是重试，撤了反而把它钉死在失败态。
+        if activeAccessHolders[scopeKey] != nil {
+          markScopeStaleLocked(forKey: scopeKey, reason: "forceRefreshScope:startFailed")
         }
       }
       return false
@@ -897,12 +917,13 @@ final class SecurityScopedFileAccessCoordinator {
 
     stateQueue.sync {
       if activeAccessHolders[scopeKey] != nil {
-        let oldURL = activeAccessURLs[scopeKey]
-        activeAccessURLs[scopeKey] = target
-        startedSecurityScope[scopeKey] = true
-        if let oldURL {
+        if staleScopes.contains(scopeKey) {
+          releaseStaleURLIfNeededLocked(forKey: scopeKey)
+        } else if let oldURL = activeAccessURLs[scopeKey] {
           scopeProvider.stopAccessing(oldURL)
         }
+        activeAccessURLs[scopeKey] = target
+        startedSecurityScope[scopeKey] = true
       } else {
         // No active holders yet; verify it starts cleanly and leave acquisition
         // to the caller's syncHolderPaths/beginScopedAccess so refcounts balance.
@@ -1075,8 +1096,32 @@ final class SecurityScopedFileAccessCoordinator {
     }
   }
 
+  /// 把作用域标记为「授权暂时不可用」，但**保留** holder 账本与上次 start 的 URL。
+  ///
+  /// 与 `releaseAllAccessLocked` 的区别：后者表示没有任何 holder 还想要这份授权；
+  /// 这里只是这一刻拿不到，下一次用到时要再试一次。
+  private func markScopeStaleLocked(forKey key: String, reason: String) {
+    guard activeAccessHolders[key] != nil else { return }
+    #if DEBUG
+    NSLog("[ScopedFileAccess][DEBUG] markScopeStale: scopeKey=%@ reason=%@", key, reason)
+    #endif
+    startedSecurityScope[key] = false
+    staleScopes.insert(key)
+  }
+
+  /// 重开成功后归还上一次遗留的 start 句柄（系统已回收时 `stopAccessing` 是 no-op）。
+  private func releaseStaleURLIfNeededLocked(forKey key: String) {
+    guard staleScopes.remove(key) != nil, let staleURL = activeAccessURLs[key] else {
+      return
+    }
+    scopeProvider.stopAccessing(staleURL)
+  }
+
   private func releaseAllAccessLocked(forKey key: String, reason: String = "releaseAll") {
-    if startedSecurityScope[key] == true, let url = activeAccessURLs[key] {
+    // stale 作用域的 started 标记已被清掉，但 activeAccessURLs 里留着上一次 start
+    // 的句柄，真正放弃时仍要配对归还，否则这一层计数会永远漏掉。
+    let shouldStop = startedSecurityScope[key] == true || staleScopes.contains(key)
+    if shouldStop, let url = activeAccessURLs[key] {
       #if DEBUG
       NSLog("[ScopedFileAccess][DEBUG] stopAccessing: scopeKey=%@ reason=%@", key, reason)
       #endif
@@ -1086,6 +1131,7 @@ final class SecurityScopedFileAccessCoordinator {
     activeAccessHolders[key] = nil
     activeAccessURLs[key] = nil
     startedSecurityScope[key] = nil
+    staleScopes.remove(key)
     activeRequestScopeKeys = activeRequestScopeKeys.filter { $0.value != key }
   }
 
