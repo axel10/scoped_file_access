@@ -239,7 +239,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
-  Future<Map<String, String>> restoreAllGrants() async {
+  Future<Map<String, String>> syncGrants() async {
     final storedPaths = await listGrantedRoots();
     if (storedPaths.isEmpty) return const <String, String>{};
 

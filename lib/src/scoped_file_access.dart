@@ -129,8 +129,14 @@ abstract final class ScopedFileAccess {
     bytes: bytes,
   );
 
-  static Future<Map<String, String>> restoreAllGrants() =>
-      backend.restoreAllGrants();
+  /// 恢复所有持久化授权（Apple 的 security-scoped bookmark、Linux Flatpak 的
+  /// portal documentId），返回「旧路径 → 新路径」的迁移映射。
+  ///
+  /// 只返回真的变了的路径；没有持久化授权概念的平台返回空映射。
+  /// 调用方**不需要判平台**：没有可恢复内容时它就是一次空操作。
+  ///
+  /// 典型用法是在启动、加载根目录之前调用一次，拿到映射后迁移数据库与配置。
+  static Future<Map<String, String>> syncGrants() => backend.syncGrants();
 
   static Future<bool> registerPersistentGrant(String path) =>
       backend.registerPersistentGrant(path);

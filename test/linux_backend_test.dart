@@ -74,7 +74,7 @@ void main() {
         portalAccess: portal,
         storage: storage,
       );
-      final migrated = await freshBackend.restoreAllGrants();
+      final migrated = await freshBackend.syncGrants();
       expect(migrated, {
         '/run/user/1000/doc/abc123/Music': '/run/user/1000/doc/xyz999/Music',
       });

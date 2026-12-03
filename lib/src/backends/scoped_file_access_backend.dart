@@ -118,8 +118,11 @@ abstract class ScopedFileAccessBackend {
     Uint8List? bytes,
   });
 
-  Future<Map<String, String>> restoreAllGrants() async =>
-      const <String, String>{};
+  /// 恢复所有持久化授权，返回「旧路径 → 新路径」的迁移映射。
+  ///
+  /// 只有路径真的变了才会出现在返回值里。没有持久化授权概念的平台
+  /// （Android / 桌面）返回空映射，调用方可以**无条件调用**。
+  Future<Map<String, String>> syncGrants() async => const <String, String>{};
 
   Future<bool> registerPersistentGrant(String path) async => true;
 

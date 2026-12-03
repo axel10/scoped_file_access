@@ -126,11 +126,11 @@ void main() {
       ]);
     });
 
-    test('restoreAllGrants reports migrated bookmark paths', () async {
+    test('syncGrants reports migrated bookmark paths', () async {
       hostApi.persistentPaths.add('/old/container/Music');
       hostApi.bookmarkResolutions['/old/container/Music'] =
           '/new/container/Music';
-      final migrated = await backend.restoreAllGrants();
+      final migrated = await backend.syncGrants();
       expect(migrated, {'/old/container/Music': '/new/container/Music'});
     });
   });

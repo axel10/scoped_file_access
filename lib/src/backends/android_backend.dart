@@ -185,15 +185,12 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
-  Future<Map<String, String>> restoreAllGrants() async {
-    // Prune mappings whose SAF treeUri is no longer accessible.
-    final mappings = await _grantStore.getMappings();
-    for (final entry in mappings.entries) {
-      final exists = await _safApi.directoryExists(treeUri: entry.value);
-      if (!exists) {
-        // Keep entry if volume is merely unmounted; do not aggressively delete.
-      }
-    }
+  Future<Map<String, String>> syncGrants() async {
+    // Android 没有需要迁移的授权：SAF 的 treeUri 与路径的映射存在本地
+    // grant store 里，重启或换挂载点都不会让映射失效，访问时按需解析即可。
+    //
+    // 曾经这里对每条映射调一次 directoryExists 然后什么也不做（注释说
+    // 「prune 掉失效的」，但空 if 体等于没有 prune），是启动期的纯浪费。
     return const <String, String>{};
   }
 

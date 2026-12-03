@@ -77,7 +77,7 @@ class LinuxScopedFileAccessBackend extends DesktopScopedFileAccessBackend {
   }
 
   @override
-  Future<Map<String, String>> restoreAllGrants() async {
+  Future<Map<String, String>> syncGrants() async {
     if (!await _isFlatpak()) return const <String, String>{};
 
     final map = await _loadDocumentIds();
