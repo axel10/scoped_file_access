@@ -202,6 +202,15 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
+  Future<bool> canWrite(String path) {
+    final normalized = normalizePath(path);
+    if (normalized.isEmpty || !_isLocalFilePath(normalized)) {
+      return Future<bool>.value(false);
+    }
+    return withWriteAccess(<String>[normalized], () => posixCanWrite(normalized));
+  }
+
+  @override
   Future<void> revokeGrant(String path) async {
     if (path.isEmpty) return;
     final normalized = normalizePath(path);
@@ -275,7 +284,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
-  Future<List<String>> listFiles(
+  Future<List<ScopedFileEntry>> listEntries(
     String dirPath, {
     bool recursive = false,
     List<String>? extensions,
@@ -283,11 +292,40 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
     final norm = normalizePath(dirPath);
     return withReadAccess(
       norm,
-      (target) => posixListFiles(
+      (target) => posixListEntries(
         target,
         recursive: recursive,
         extensions: extensions,
       ),
+    );
+  }
+
+  @override
+  Stream<Uint8List> openRead(String path) async* {
+    final norm = normalizePath(path);
+    final acquired =
+        norm.isNotEmpty &&
+        _isLocalFilePath(norm) &&
+        await _beginRaw(norm, ScopedAccessHolder.reader);
+    try {
+      yield* posixOpenRead(norm);
+    } finally {
+      if (acquired) {
+        await _endRaw(norm, ScopedAccessHolder.reader);
+      }
+    }
+  }
+
+  @override
+  Future<void> writeStream(
+    String path,
+    Stream<List<int>> stream, {
+    bool overwrite = true,
+  }) {
+    final norm = normalizePath(path);
+    return withWriteAccess(
+      <String>[norm],
+      () => posixWriteStream(norm, stream, overwrite: overwrite),
     );
   }
 

@@ -43,6 +43,18 @@ class AndroidSafStatResult {
   int lastModifiedMs;
 }
 
+class AndroidSafFileEntry {
+  AndroidSafFileEntry({
+    required this.relativePath,
+    required this.size,
+    required this.lastModifiedMs,
+  });
+
+  String relativePath;
+  int size;
+  int lastModifiedMs;
+}
+
 @HostApi()
 abstract class AndroidSafHostApi {
   @async
@@ -62,6 +74,18 @@ abstract class AndroidSafHostApi {
     required Uint8List bytes,
     required String relativePath,
     required bool overwrite,
+  });
+
+  @async
+  bool writeBytesToUri({
+    required String uri,
+    required Uint8List bytes,
+  });
+
+  @async
+  bool saveFileFromPathToUri({
+    required String uri,
+    required String sourcePath,
   });
 
   @async
@@ -101,7 +125,18 @@ abstract class AndroidSafHostApi {
   });
 
   @async
+  bool deleteUri(String uri);
+
+  @async
   List<String> listFiles({
+    required String treeUri,
+    required String relativeSubPath,
+    required bool recursive,
+    List<String>? extensions,
+  });
+
+  @async
+  List<AndroidSafFileEntry> listFileEntries({
     required String treeUri,
     required String relativeSubPath,
     required bool recursive,
@@ -113,4 +148,16 @@ abstract class AndroidSafHostApi {
     required String uri,
     required String mode,
   });
+
+  @async
+  String? openReadStream(String uri);
+
+  @async
+  Uint8List? readStreamChunk({
+    required String streamId,
+    required int maxBytes,
+  });
+
+  @async
+  void closeReadStream(String streamId);
 }

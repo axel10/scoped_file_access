@@ -11,7 +11,16 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
   private static var isOpenedFilesReady = false
 
   private var openedFilesFlutterApi: AppleOpenedFilesFlutterApi?
-  private var fileAccess: SecurityScopedFileAccessCoordinator { Self.sharedFileAccess }
+  let fileAccess: SecurityScopedFileAccessCoordinator
+
+  public override convenience init() {
+    self.init(fileAccess: Self.sharedFileAccess)
+  }
+
+  init(fileAccess: SecurityScopedFileAccessCoordinator) {
+    self.fileAccess = fileAccess
+    super.init()
+  }
 
   private enum ActivePickerMode {
     case directory(CheckedContinuation<AppleDirectoryPickResult, Never>)
@@ -150,8 +159,12 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
     }
   }
 
-  private static func resolveDisplayName(forPath path: String) -> String? {
+  static func resolveDisplayName(forPath path: String) -> String? {
     let url = URL(fileURLWithPath: path)
+    return resolveDisplayName(for: url)
+  }
+
+  static func resolveDisplayName(for url: URL) -> String? {
     let standardized = url.standardizedFileURL.resolvingSymlinksInPath()
 
     if let values = try? standardized.resourceValues(forKeys: [.localizedNameKey]),
@@ -189,6 +202,15 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
 
     return nil
   }
+
+  #if DEBUG
+  static func debugResetPendingOpenedPathsForTest() {
+    pendingOpenedPathsLock.lock()
+    pendingOpenedPaths.removeAll()
+    isOpenedFilesReady = false
+    pendingOpenedPathsLock.unlock()
+  }
+  #endif
 
   private func notifyOpenedPaths(_ paths: [String]) {
     guard !paths.isEmpty else { return }

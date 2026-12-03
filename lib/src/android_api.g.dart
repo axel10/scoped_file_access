@@ -257,6 +257,61 @@ class AndroidSafStatResult {
   }
 }
 
+class AndroidSafFileEntry {
+  AndroidSafFileEntry({
+    required this.relativePath,
+    required this.size,
+    required this.lastModifiedMs,
+  });
+
+  String relativePath;
+
+  int size;
+
+  int lastModifiedMs;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      relativePath,
+      size,
+      lastModifiedMs,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static AndroidSafFileEntry decode(Object result) {
+    result as List<Object?>;
+    return AndroidSafFileEntry(
+      relativePath: result[0]! as String,
+      size: result[1]! as int,
+      lastModifiedMs: result[2]! as int,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! AndroidSafFileEntry || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(relativePath, other.relativePath) && _deepEquals(size, other.size) && _deepEquals(lastModifiedMs, other.lastModifiedMs);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'AndroidSafFileEntry(relativePath: $relativePath, size: $size, lastModifiedMs: $lastModifiedMs)';
+  }
+}
+
 
 class _PigeonCodec extends StandardMessageCodec {
   const _PigeonCodec();
@@ -274,6 +329,9 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is AndroidSafStatResult) {
       buffer.putUint8(131);
       writeValue(buffer, value.encode());
+    }    else if (value is AndroidSafFileEntry) {
+      buffer.putUint8(132);
+      writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
     }
@@ -288,6 +346,8 @@ class _PigeonCodec extends StandardMessageCodec {
         return AndroidSafSaveResult.decode(readValue(buffer)!);
       case 131:
         return AndroidSafStatResult.decode(readValue(buffer)!);
+      case 132:
+        return AndroidSafFileEntry.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
     }
@@ -363,6 +423,42 @@ class AndroidSafHostApi {
     )
     ;
     return pigeonVar_replyValue! as AndroidSafSaveResult;
+  }
+
+  Future<bool> writeBytesToUri({required String uri, required Uint8List bytes}) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.writeBytesToUri$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri, bytes]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as bool;
+  }
+
+  Future<bool> saveFileFromPathToUri({required String uri, required String sourcePath}) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.saveFileFromPathToUri$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri, sourcePath]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as bool;
   }
 
   Future<Uint8List?> readBytes({required String treeUri, required String relativePath}) async {
@@ -491,6 +587,24 @@ class AndroidSafHostApi {
     return pigeonVar_replyValue! as bool;
   }
 
+  Future<bool> deleteUri(String uri) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.deleteUri$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as bool;
+  }
+
   Future<List<String>> listFiles({required String treeUri, required String relativeSubPath, required bool recursive, List<String>? extensions, }) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.listFiles$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -509,6 +623,24 @@ class AndroidSafHostApi {
     return (pigeonVar_replyValue! as List<Object?>).cast<String>();
   }
 
+  Future<List<AndroidSafFileEntry>> listFileEntries({required String treeUri, required String relativeSubPath, required bool recursive, List<String>? extensions, }) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.listFileEntries$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[treeUri, relativeSubPath, recursive, extensions]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return (pigeonVar_replyValue! as List<Object?>).cast<AndroidSafFileEntry>();
+  }
+
   Future<int?> openFileDescriptor({required String uri, required String mode}) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.openFileDescriptor$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -525,5 +657,58 @@ class AndroidSafHostApi {
     )
     ;
     return pigeonVar_replyValue as int?;
+  }
+
+  Future<String?> openReadStream(String uri) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.openReadStream$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+    return pigeonVar_replyValue as String?;
+  }
+
+  Future<Uint8List?> readStreamChunk({required String streamId, required int maxBytes}) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.readStreamChunk$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[streamId, maxBytes]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+    return pigeonVar_replyValue as Uint8List?;
+  }
+
+  Future<void> closeReadStream(String streamId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.closeReadStream$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[streamId]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 }

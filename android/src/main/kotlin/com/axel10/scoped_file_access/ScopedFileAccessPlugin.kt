@@ -22,6 +22,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
 class ScopedFileAccessPlugin :
@@ -39,6 +42,7 @@ class ScopedFileAccessPlugin :
     private var activity: Activity? = null
     private var activityBinding: ActivityPluginBinding? = null
     private var pendingDirectoryContinuation: CancellableContinuation<AndroidSafDirectoryPickResult?>? = null
+    private val activeReadStreams = ConcurrentHashMap<String, InputStream>()
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
@@ -47,6 +51,8 @@ class ScopedFileAccessPlugin :
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         AndroidSafHostApi.setUp(binding.binaryMessenger, null)
+        activeReadStreams.values.forEach { stream -> runCatching { stream.close() } }
+        activeReadStreams.clear()
         context = null
     }
 
@@ -292,12 +298,69 @@ class ScopedFileAccessPlugin :
             doc.delete()
         }
 
+    override suspend fun deleteUri(uri: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val ctx = requireContext()
+            val parsed = Uri.parse(uri)
+            val doc = DocumentFile.fromSingleUri(ctx, parsed) ?: return@withContext false
+            doc.delete()
+        }
+
+    override suspend fun writeBytesToUri(uri: String, bytes: ByteArray): Boolean =
+        withContext(Dispatchers.IO) {
+            val ctx = requireContext()
+            val parsed = Uri.parse(uri)
+            ctx.contentResolver.openOutputStream(parsed, "wt")?.use { output ->
+                output.write(bytes)
+                output.flush()
+                return@withContext true
+            }
+            false
+        }
+
+    override suspend fun saveFileFromPathToUri(uri: String, sourcePath: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val ctx = requireContext()
+            val parsed = Uri.parse(uri)
+            FileInputStream(File(sourcePath)).use { fileIn ->
+                ctx.contentResolver.openFileDescriptor(parsed, "wt")?.use { pfd ->
+                    FileOutputStream(pfd.fileDescriptor).use { fileOut ->
+                        val inChannel = fileIn.channel
+                        val outChannel = fileOut.channel
+                        var transferred = 0L
+                        val total = inChannel.size()
+                        while (transferred < total) {
+                            val chunk = inChannel.transferTo(transferred, total - transferred, outChannel)
+                            if (chunk <= 0) break
+                            transferred += chunk
+                        }
+                        return@withContext true
+                    }
+                }
+            }
+            false
+        }
+
     override suspend fun listFiles(
         treeUri: String,
         relativeSubPath: String,
         recursive: Boolean,
         extensions: List<String>?,
-    ): List<String> = withContext(Dispatchers.IO) {
+    ): List<String> {
+        return listFileEntries(
+            treeUri = treeUri,
+            relativeSubPath = relativeSubPath,
+            recursive = recursive,
+            extensions = extensions,
+        ).map { it.relativePath }
+    }
+
+    override suspend fun listFileEntries(
+        treeUri: String,
+        relativeSubPath: String,
+        recursive: Boolean,
+        extensions: List<String>?,
+    ): List<AndroidSafFileEntry> = withContext(Dispatchers.IO) {
         val ctx = requireContext()
         val parsedTreeUri = Uri.parse(treeUri)
         val tree = DocumentFile.fromTreeUri(ctx, parsedTreeUri)
@@ -321,7 +384,7 @@ class ScopedFileAccessPlugin :
             ?.toSet()
 
         val resolver = ctx.contentResolver
-        val results = mutableListOf<String>()
+        val results = mutableListOf<AndroidSafFileEntry>()
         val targetDocId = DocumentsContract.getDocumentId(targetDir.uri)
         val queue = ArrayDeque<Pair<String, String>>()
         queue.add(Pair(targetDocId, ""))
@@ -333,12 +396,16 @@ class ScopedFileAccessPlugin :
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
             )
 
             resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
                 val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val mtimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
                 while (cursor.moveToNext()) {
                     val childId = cursor.getString(idIdx)
@@ -363,7 +430,15 @@ class ScopedFileAccessPlugin :
                         if (normalizedExtensions.isNullOrEmpty() ||
                             normalizedExtensions.contains(getExtension(displayName).lowercase())
                         ) {
-                            results.add(relPath)
+                            val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                            val lastModified = if (mtimeIdx >= 0 && !cursor.isNull(mtimeIdx)) cursor.getLong(mtimeIdx) else 0L
+                            results.add(
+                                AndroidSafFileEntry(
+                                    relativePath = relPath,
+                                    size = size,
+                                    lastModifiedMs = lastModified,
+                                ),
+                            )
                             if (results.size >= MAX_LIST_FILES_LIMIT) {
                                 return@withContext results
                             }
@@ -374,6 +449,41 @@ class ScopedFileAccessPlugin :
         }
 
         results
+    }
+
+    override suspend fun openReadStream(uri: String): String? =
+        withContext(Dispatchers.IO) {
+            val ctx = requireContext()
+            val inputStream: InputStream = if (uri.startsWith("content://")) {
+                ctx.contentResolver.openInputStream(Uri.parse(uri)) ?: return@withContext null
+            } else {
+                val file = File(uri)
+                if (!file.exists()) return@withContext null
+                FileInputStream(file)
+            }
+            val streamId = UUID.randomUUID().toString()
+            activeReadStreams[streamId] = inputStream
+            streamId
+        }
+
+    override suspend fun readStreamChunk(streamId: String, maxBytes: Long): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val stream = activeReadStreams[streamId] ?: return@withContext null
+            val safeSize = maxBytes.coerceIn(4096L, 1024L * 1024L).toInt()
+            val buffer = ByteArray(safeSize)
+            val bytesRead = stream.read(buffer)
+            if (bytesRead <= 0) {
+                return@withContext null
+            }
+            if (bytesRead == safeSize) buffer else buffer.copyOf(bytesRead)
+        }
+
+    override suspend fun closeReadStream(streamId: String) {
+        withContext(Dispatchers.IO) {
+            activeReadStreams.remove(streamId)?.let { stream ->
+                runCatching { stream.close() }
+            }
+        }
     }
 
     override suspend fun openFileDescriptor(uri: String, mode: String): Long? =

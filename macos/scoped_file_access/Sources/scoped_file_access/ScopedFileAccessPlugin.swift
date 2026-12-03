@@ -6,7 +6,16 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
   /// 进程级共享协调器：macOS 多窗口共用同一份持久化书签与作用域引用计数。
   static let sharedFileAccess = SecurityScopedFileAccessCoordinator()
 
-  private var fileAccess: SecurityScopedFileAccessCoordinator { Self.sharedFileAccess }
+  let fileAccess: SecurityScopedFileAccessCoordinator
+
+  public override convenience init() {
+    self.init(fileAccess: Self.sharedFileAccess)
+  }
+
+  init(fileAccess: SecurityScopedFileAccessCoordinator) {
+    self.fileAccess = fileAccess
+    super.init()
+  }
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let instance = ScopedFileAccessPlugin()

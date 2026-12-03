@@ -1,6 +1,7 @@
 export 'src/android_api.g.dart'
     show
         AndroidSafDirectoryPickResult,
+        AndroidSafFileEntry,
         AndroidSafHostApi,
         AndroidSafSaveResult,
         AndroidSafStatResult;
@@ -21,7 +22,9 @@ export 'src/models/access_types.dart'
         ScopedAccessHolder,
         ScopedAccessLease,
         ScopedFileAccessException,
-        ScopedFileStat;
+        ScopedFileEntry,
+        ScopedFileStat,
+        ScopedNativeTarget;
 export 'src/scoped_file_access.dart'
     show ScopedFileAccess, ScopedFileAccessLinux, ScopedFileAccessWindows;
 export 'src/store/android_saf_grant_store.dart'

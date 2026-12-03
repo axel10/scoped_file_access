@@ -141,6 +141,28 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
+  Future<bool> canWrite(String path) async {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return false;
+    if (_isContentUri(trimmed)) {
+      final info = await _safApi.statUri(trimmed);
+      return info?.exists ?? false;
+    }
+    if (await posixCanWrite(trimmed)) {
+      return true;
+    }
+    final mapping = await _grantStore.findBestMapping(trimmed);
+    if (mapping != null) {
+      final rel = AndroidSafGrantStore.relativePath(mapping.key, trimmed);
+      return _safApi.directoryExists(
+        treeUri: mapping.value,
+        relativePath: rel.isEmpty ? null : rel,
+      );
+    }
+    return false;
+  }
+
+  @override
   Future<void> revokeGrant(String path) => _grantStore.removeMapping(path);
 
   @override
@@ -197,7 +219,7 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
-  Future<List<String>> listFiles(
+  Future<List<ScopedFileEntry>> listEntries(
     String dirPath, {
     bool recursive = false,
     List<String>? extensions,
@@ -205,22 +227,108 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
     final mapping = await _grantStore.findBestMapping(dirPath);
     if (mapping != null) {
       final relSub = AndroidSafGrantStore.relativePath(mapping.key, dirPath);
-      final relativeFiles = await _safApi.listFiles(
+      final rawEntries = await _safApi.listFileEntries(
         treeUri: mapping.value,
         relativeSubPath: relSub,
         recursive: recursive,
         extensions: extensions,
       );
       final base = relSub.isEmpty ? mapping.key : p.join(mapping.key, relSub);
-      return relativeFiles
-          .map((rel) => p.join(base, rel))
+      return rawEntries
+          .map(
+            (entry) => ScopedFileEntry(
+              path: p.join(base, entry.relativePath),
+              size: entry.size,
+              lastModified: entry.lastModifiedMs > 0
+                  ? DateTime.fromMillisecondsSinceEpoch(entry.lastModifiedMs)
+                  : null,
+            ),
+          )
           .toList(growable: false);
     }
-    return posixListFiles(
+    return posixListEntries(
       dirPath,
       recursive: recursive,
       extensions: extensions,
     );
+  }
+
+  static const int _safStreamChunkBytes = 256 * 1024;
+
+  @override
+  Stream<Uint8List> openRead(String path) async* {
+    if (_isContentUri(path)) {
+      yield* _openSafReadStream(path);
+      return;
+    }
+
+    if (_isPosixFileReadable(path)) {
+      yield* posixOpenRead(path);
+      return;
+    }
+
+    final resolvedUri = await resolveReadableUri(path);
+    if (_isContentUri(resolvedUri)) {
+      yield* _openSafReadStream(resolvedUri);
+      return;
+    }
+    yield* posixOpenRead(path);
+  }
+
+  Stream<Uint8List> _openSafReadStream(String uri) async* {
+    final streamId = await _safApi.openReadStream(uri);
+    if (streamId == null || streamId.isEmpty) {
+      throw ScopedFileAccessException('Unable to open SAF read stream.', path: uri);
+    }
+    try {
+      while (true) {
+        final chunk = await _safApi.readStreamChunk(
+          streamId: streamId,
+          maxBytes: _safStreamChunkBytes,
+        );
+        if (chunk == null || chunk.isEmpty) {
+          break;
+        }
+        yield chunk;
+      }
+    } finally {
+      try {
+        await _safApi.closeReadStream(streamId);
+      } catch (_) {}
+    }
+  }
+
+  @override
+  Future<void> writeStream(
+    String path,
+    Stream<List<int>> stream, {
+    bool overwrite = true,
+  }) async {
+    final mapping = _isContentUri(path) ? null : await _grantStore.findBestMapping(path);
+    if (_isContentUri(path) || mapping != null) {
+      final tempPath = await createStagingTempFilePath(prefix: 'saf_stage');
+      final tempFile = File(tempPath);
+      final sink = tempFile.openWrite();
+      try {
+        await sink.addStream(stream);
+        await sink.flush();
+        await sink.close();
+        await commitTempFile(tempPath, path, overwrite: overwrite);
+      } catch (e) {
+        try {
+          await sink.close();
+        } catch (_) {}
+        try {
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+        } catch (_) {}
+        rethrow;
+      }
+      return;
+    }
+
+    await posixWriteStream(path, stream, overwrite: overwrite);
   }
 
   @override
@@ -260,6 +368,13 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
 
   @override
   Future<void> writeBytes(String path, Uint8List bytes) async {
+    if (_isContentUri(path)) {
+      final ok = await _safApi.writeBytesToUri(uri: path, bytes: bytes);
+      if (!ok) {
+        throw ScopedFileAccessException('Unable to write bytes to content URI.', path: path);
+      }
+      return;
+    }
     final mapping = await _grantStore.findBestMapping(path);
     if (mapping != null) {
       final rel = AndroidSafGrantStore.relativePath(mapping.key, path);
@@ -286,6 +401,22 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
     String targetPath, {
     bool overwrite = true,
   }) async {
+    if (_isContentUri(targetPath)) {
+      final ok = await _safApi.saveFileFromPathToUri(
+        uri: targetPath,
+        sourcePath: tempFilePath,
+      );
+      if (!ok) {
+        throw ScopedFileAccessException('Unable to save temp file to content URI.', path: targetPath);
+      }
+      try {
+        final temp = File(tempFilePath);
+        if (await temp.exists()) {
+          await temp.delete();
+        }
+      } catch (_) {}
+      return;
+    }
     final mapping = await _grantStore.findBestMapping(targetPath);
     if (mapping != null) {
       final rel = AndroidSafGrantStore.relativePath(mapping.key, targetPath);
@@ -315,6 +446,9 @@ class AndroidScopedFileAccessBackend extends ScopedFileAccessBackend
 
   @override
   Future<bool> delete(String path) async {
+    if (_isContentUri(path)) {
+      return _safApi.deleteUri(path);
+    }
     final mapping = await _grantStore.findBestMapping(path);
     if (mapping != null) {
       final rel = AndroidSafGrantStore.relativePath(mapping.key, path);

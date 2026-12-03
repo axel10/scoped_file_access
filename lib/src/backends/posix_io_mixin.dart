@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../models/access_types.dart';
 
@@ -35,15 +36,28 @@ mixin PosixIoMixin {
     bool recursive = false,
     List<String>? extensions,
   }) async {
+    final entries = await posixListEntries(
+      dirPath,
+      recursive: recursive,
+      extensions: extensions,
+    );
+    return entries.map((e) => e.path).toList(growable: false);
+  }
+
+  Future<List<ScopedFileEntry>> posixListEntries(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
+  }) async {
     final dir = Directory(dirPath);
-    if (!await dir.exists()) return const <String>[];
+    if (!await dir.exists()) return const <ScopedFileEntry>[];
 
     final normalizedExts = extensions
         ?.map((e) => e.trim().toLowerCase().replaceFirst(RegExp(r'^\.'), ''))
         .where((e) => e.isNotEmpty)
         .toSet();
 
-    final files = <String>[];
+    final entries = <ScopedFileEntry>[];
     await for (final entity in dir.list(
       recursive: recursive,
       followLinks: false,
@@ -56,9 +70,99 @@ mixin PosixIoMixin {
         final ext = p.extension(name).toLowerCase().replaceFirst('.', '');
         if (!normalizedExts.contains(ext)) continue;
       }
-      files.add(entity.path);
+
+      int size = 0;
+      DateTime? lastModified;
+      try {
+        final stat = entity.statSync();
+        size = stat.size;
+        lastModified = stat.modified;
+      } catch (_) {}
+
+      entries.add(
+        ScopedFileEntry(
+          path: entity.path,
+          size: size,
+          lastModified: lastModified,
+        ),
+      );
     }
-    return files;
+    return entries;
+  }
+
+  Stream<Uint8List> posixOpenRead(String path) {
+    return File(path).openRead().map(
+      (chunk) => chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
+    );
+  }
+
+  Future<void> posixWriteStream(
+    String path,
+    Stream<List<int>> stream, {
+    bool overwrite = true,
+  }) async {
+    final targetFile = File(path);
+    final parent = targetFile.parent;
+    if (!await parent.exists()) {
+      await parent.create(recursive: true);
+    }
+    final tempFile = File(
+      '$path.${DateTime.now().microsecondsSinceEpoch}.vynody_tmp',
+    );
+    final sink = tempFile.openWrite();
+    try {
+      await sink.addStream(stream);
+      await sink.flush();
+      await sink.close();
+      await posixCommitTempFile(tempFile.path, path, overwrite: overwrite);
+    } catch (e) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      try {
+        if (await tempFile.exists()) {
+          await tempFile.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  Future<String> createStagingTempFilePath({String prefix = 'scoped_tmp'}) async {
+    final tempDir = await getTemporaryDirectory();
+    return p.join(
+      tempDir.path,
+      '${prefix}_${DateTime.now().microsecondsSinceEpoch}',
+    );
+  }
+
+  Future<bool> posixCanWrite(String path) async {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return false;
+    try {
+      var checkDir = Directory(trimmed);
+      if (!await checkDir.exists()) {
+        // If `trimmed` looks like a file or non-existent dir, probe nearest existing ancestor.
+        while (!await checkDir.exists() &&
+            checkDir.path != checkDir.parent.path) {
+          checkDir = checkDir.parent;
+        }
+      }
+      if (!await checkDir.exists()) return false;
+      final probeFile = File(
+        p.join(
+          checkDir.path,
+          '.vynody_probe_${DateTime.now().microsecondsSinceEpoch}',
+        ),
+      );
+      await probeFile.writeAsString('probe', flush: true);
+      if (await probeFile.exists()) {
+        await probeFile.delete();
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<Uint8List> posixReadBytes(String path) async {

@@ -56,6 +56,34 @@ void main() {
       expect(await ScopedFileAccess.exists(filePath), isFalse);
     });
 
+    test('openRead, writeStream, listEntries, canWrite, and withNativeTarget work uniformly', () async {
+      final targetPath = p.join(tempRoot.path, 'nested', 'streamed.txt');
+      expect(await ScopedFileAccess.canWrite(tempRoot.path), isTrue);
+
+      await ScopedFileAccess.writeStream(
+        targetPath,
+        Stream<List<int>>.fromIterable([
+          [104, 101], // he
+          [108, 108, 111], // llo
+        ]),
+      );
+
+      final chunks = await ScopedFileAccess.openRead(targetPath).expand((e) => e).toList();
+      expect(String.fromCharCodes(chunks), 'hello');
+
+      final entries = await ScopedFileAccess.listEntries(tempRoot.path, recursive: true);
+      expect(entries, hasLength(1));
+      expect(entries.first.path, targetPath);
+      expect(entries.first.size, 5);
+      expect(entries.first.lastModified, isNotNull);
+
+      await ScopedFileAccess.withNativeTarget(targetPath, (nativeTarget) async {
+        expect(nativeTarget.isLocalFilePath, isTrue);
+        expect(nativeTarget.isContentUri, isFalse);
+        expect(nativeTarget.localFilePath, targetPath);
+      });
+    });
+
     test('commitTempFile moves temp file atomically and handles collision', () async {
       final tempFile = File(p.join(tempRoot.path, 'tmp_1.bin'));
       await tempFile.writeAsBytes(Uint8List.fromList([1, 2, 3, 4]));

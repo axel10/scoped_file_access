@@ -328,6 +328,51 @@ data class AndroidSafStatResult (
     return "AndroidSafStatResult(exists=$exists, isDirectory=$isDirectory, size=$size, lastModifiedMs=$lastModifiedMs)"
   }
 }
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class AndroidSafFileEntry (
+  val relativePath: String,
+  val size: Long,
+  val lastModifiedMs: Long
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): AndroidSafFileEntry {
+      val relativePath = pigeonVar_list[0] as String
+      val size = pigeonVar_list[1] as Long
+      val lastModifiedMs = pigeonVar_list[2] as Long
+      return AndroidSafFileEntry(relativePath, size, lastModifiedMs)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      relativePath,
+      size,
+      lastModifiedMs,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as AndroidSafFileEntry
+    return AndroidApiPigeonUtils.deepEquals(this.relativePath, other.relativePath) && AndroidApiPigeonUtils.deepEquals(this.size, other.size) && AndroidApiPigeonUtils.deepEquals(this.lastModifiedMs, other.lastModifiedMs)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + AndroidApiPigeonUtils.deepHash(this.relativePath)
+    result = 31 * result + AndroidApiPigeonUtils.deepHash(this.size)
+    result = 31 * result + AndroidApiPigeonUtils.deepHash(this.lastModifiedMs)
+    return result
+  }
+  override fun toString(): String {
+    return "AndroidSafFileEntry(relativePath=$relativePath, size=$size, lastModifiedMs=$lastModifiedMs)"
+  }
+}
 private open class AndroidApiPigeonCodec : StandardMessageCodec() {
   override fun readValueOfType(type: Byte, buffer: ByteBuffer): Any? {
     return when (type) {
@@ -344,6 +389,11 @@ private open class AndroidApiPigeonCodec : StandardMessageCodec() {
       131.toByte() -> {
         (readValue(buffer) as? List<Any?>)?.let {
           AndroidSafStatResult.fromList(it)
+        }
+      }
+      132.toByte() -> {
+        (readValue(buffer) as? List<Any?>)?.let {
+          AndroidSafFileEntry.fromList(it)
         }
       }
       else -> super.readValueOfType(type, buffer)
@@ -363,6 +413,10 @@ private open class AndroidApiPigeonCodec : StandardMessageCodec() {
         stream.write(131)
         writeValue(stream, value.toList())
       }
+      is AndroidSafFileEntry -> {
+        stream.write(132)
+        writeValue(stream, value.toList())
+      }
       else -> super.writeValue(stream, value)
     }
   }
@@ -374,6 +428,8 @@ interface AndroidSafHostApi {
   suspend fun pickDirectory(initialPath: String?): AndroidSafDirectoryPickResult?
   suspend fun saveFileFromPath(treeUri: String, sourcePath: String, relativePath: String, overwrite: Boolean): AndroidSafSaveResult
   suspend fun saveBytes(treeUri: String, bytes: ByteArray, relativePath: String, overwrite: Boolean): AndroidSafSaveResult
+  suspend fun writeBytesToUri(uri: String, bytes: ByteArray): Boolean
+  suspend fun saveFileFromPathToUri(uri: String, sourcePath: String): Boolean
   suspend fun readBytes(treeUri: String, relativePath: String): ByteArray?
   suspend fun readBytesFromUri(uri: String): ByteArray?
   suspend fun fileExists(treeUri: String, relativePath: String): Boolean
@@ -381,8 +437,13 @@ interface AndroidSafHostApi {
   suspend fun stat(treeUri: String, relativePath: String): AndroidSafStatResult?
   suspend fun statUri(uri: String): AndroidSafStatResult?
   suspend fun deleteFile(treeUri: String, relativePath: String): Boolean
+  suspend fun deleteUri(uri: String): Boolean
   suspend fun listFiles(treeUri: String, relativeSubPath: String, recursive: Boolean, extensions: List<String>?): List<String>
+  suspend fun listFileEntries(treeUri: String, relativeSubPath: String, recursive: Boolean, extensions: List<String>?): List<AndroidSafFileEntry>
   suspend fun openFileDescriptor(uri: String, mode: String): Long?
+  suspend fun openReadStream(uri: String): String?
+  suspend fun readStreamChunk(streamId: String, maxBytes: Long): ByteArray?
+  suspend fun closeReadStream(streamId: String)
 
   companion object {
     /** The codec used by AndroidSafHostApi. */
@@ -446,6 +507,46 @@ interface AndroidSafHostApi {
             CoroutineScope(Dispatchers.Main).launch {
               val wrapped: List<Any?> = try {
                 listOf(api.saveBytes(treeUriArg, bytesArg, relativePathArg, overwriteArg))
+              } catch (exception: Throwable) {
+                AndroidApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.writeBytesToUri$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val uriArg = args[0] as String
+            val bytesArg = args[1] as ByteArray
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.writeBytesToUri(uriArg, bytesArg))
+              } catch (exception: Throwable) {
+                AndroidApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.saveFileFromPathToUri$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val uriArg = args[0] as String
+            val sourcePathArg = args[1] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.saveFileFromPathToUri(uriArg, sourcePathArg))
               } catch (exception: Throwable) {
                 AndroidApiPigeonUtils.wrapError(exception)
               }
@@ -595,6 +696,25 @@ interface AndroidSafHostApi {
         }
       }
       run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.deleteUri$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val uriArg = args[0] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.deleteUri(uriArg))
+              } catch (exception: Throwable) {
+                AndroidApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
         val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.listFiles$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { message, reply ->
@@ -617,6 +737,28 @@ interface AndroidSafHostApi {
         }
       }
       run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.listFileEntries$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val treeUriArg = args[0] as String
+            val relativeSubPathArg = args[1] as String
+            val recursiveArg = args[2] as Boolean
+            val extensionsArg = args[3] as List<String>?
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.listFileEntries(treeUriArg, relativeSubPathArg, recursiveArg, extensionsArg))
+              } catch (exception: Throwable) {
+                AndroidApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
         val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.openFileDescriptor$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { message, reply ->
@@ -626,6 +768,65 @@ interface AndroidSafHostApi {
             CoroutineScope(Dispatchers.Main).launch {
               val wrapped: List<Any?> = try {
                 listOf(api.openFileDescriptor(uriArg, modeArg))
+              } catch (exception: Throwable) {
+                AndroidApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.openReadStream$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val uriArg = args[0] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.openReadStream(uriArg))
+              } catch (exception: Throwable) {
+                AndroidApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.readStreamChunk$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val streamIdArg = args[0] as String
+            val maxBytesArg = args[1] as Long
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.readStreamChunk(streamIdArg, maxBytesArg))
+              } catch (exception: Throwable) {
+                AndroidApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.scoped_file_access.AndroidSafHostApi.closeReadStream$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val streamIdArg = args[0] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                api.closeReadStream(streamIdArg)
+                listOf(null)
               } catch (exception: Throwable) {
                 AndroidApiPigeonUtils.wrapError(exception)
               }

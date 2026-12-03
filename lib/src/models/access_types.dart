@@ -34,6 +34,40 @@ class ScopedFileStat {
   final DateTime? lastModified;
 }
 
+/// File entry returned by `ScopedFileAccess.listEntries` with optional
+/// pre-fetched metadata so callers do not need a second `stat` pass.
+class ScopedFileEntry {
+  const ScopedFileEntry({
+    required this.path,
+    this.size = 0,
+    this.lastModified,
+  });
+
+  final String path;
+  final int size;
+  final DateTime? lastModified;
+}
+
+/// Strongly-typed native access target returned by `withNativeTarget`.
+///
+/// Explicitly distinguishes a local filesystem path (safe to pass to `File` or
+/// C++ `fopen`) from a virtual/content URI (must be opened via FD or Android
+/// `ContentResolver`).
+class ScopedNativeTarget {
+  const ScopedNativeTarget({
+    required this.logicalPath,
+    required this.target,
+  });
+
+  final String logicalPath;
+  final String target;
+
+  bool get isContentUri => target.startsWith('content://');
+  bool get isVirtualUri => target.contains('://');
+  bool get isLocalFilePath => !isVirtualUri;
+  String? get localFilePath => isLocalFilePath ? target : null;
+}
+
 /// Standard holder identifiers for scoped access leases (used on Apple
 /// platforms to balance `startAccessingSecurityScopedResource` refcounts).
 abstract final class ScopedAccessHolder {

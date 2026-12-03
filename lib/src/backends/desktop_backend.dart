@@ -88,6 +88,9 @@ class DesktopScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
+  Future<bool> canWrite(String path) => posixCanWrite(path);
+
+  @override
   Future<bool> exists(String path) => posixExists(path);
 
   @override
@@ -97,15 +100,25 @@ class DesktopScopedFileAccessBackend extends ScopedFileAccessBackend
   Future<ScopedFileStat?> stat(String path) => posixStat(path);
 
   @override
-  Future<List<String>> listFiles(
+  Future<List<ScopedFileEntry>> listEntries(
     String dirPath, {
     bool recursive = false,
     List<String>? extensions,
-  }) => posixListFiles(
+  }) => posixListEntries(
     dirPath,
     recursive: recursive,
     extensions: extensions,
   );
+
+  @override
+  Stream<Uint8List> openRead(String path) => posixOpenRead(path);
+
+  @override
+  Future<void> writeStream(
+    String path,
+    Stream<List<int>> stream, {
+    bool overwrite = true,
+  }) => posixWriteStream(path, stream, overwrite: overwrite);
 
   @override
   Future<Uint8List> readBytes(String path) => posixReadBytes(path);

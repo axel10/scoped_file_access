@@ -21,6 +21,8 @@ class _InMemoryGrantStorage implements GrantKeyValueStorage {
 class _FakeAndroidSafHostApi extends AndroidSafHostApi {
   AndroidSafDirectoryPickResult? nextPick;
   final Map<String, Uint8List> filesByRelPath = {};
+  final Map<String, Uint8List> filesByUri = {};
+  final Map<String, (Uint8List data, int offset)> activeStreams = {};
   final List<String> ops = [];
 
   @override
@@ -115,6 +117,32 @@ class _FakeAndroidSafHostApi extends AndroidSafHostApi {
   }
 
   @override
+  Future<bool> deleteUri(String uri) async {
+    ops.add('deleteUri:$uri');
+    return filesByUri.remove(uri) != null;
+  }
+
+  @override
+  Future<bool> writeBytesToUri({
+    required String uri,
+    required Uint8List bytes,
+  }) async {
+    ops.add('writeBytesToUri:$uri');
+    filesByUri[uri] = bytes;
+    return true;
+  }
+
+  @override
+  Future<bool> saveFileFromPathToUri({
+    required String uri,
+    required String sourcePath,
+  }) async {
+    ops.add('saveFileFromPathToUri:$uri');
+    filesByUri[uri] = await File(sourcePath).readAsBytes();
+    return true;
+  }
+
+  @override
   Future<List<String>> listFiles({
     required String treeUri,
     required String relativeSubPath,
@@ -122,6 +150,60 @@ class _FakeAndroidSafHostApi extends AndroidSafHostApi {
     List<String>? extensions,
   }) async {
     return filesByRelPath.keys.toList();
+  }
+
+  @override
+  Future<List<AndroidSafFileEntry>> listFileEntries({
+    required String treeUri,
+    required String relativeSubPath,
+    required bool recursive,
+    List<String>? extensions,
+  }) async {
+    return filesByRelPath.entries
+        .map(
+          (e) => AndroidSafFileEntry(
+            relativePath: e.key,
+            size: e.value.length,
+            lastModifiedMs: 1700000000000,
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<String?> openReadStream(String uri) async {
+    ops.add('openReadStream:$uri');
+    if (filesByUri.containsKey(uri)) {
+      activeStreams['s1'] = (filesByUri[uri]!, 0);
+      return 's1';
+    }
+    for (final entry in filesByRelPath.entries) {
+      if (uri.endsWith(Uri.encodeComponent(entry.key))) {
+        activeStreams['s1'] = (entry.value, 0);
+        return 's1';
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<Uint8List?> readStreamChunk({
+    required String streamId,
+    required int maxBytes,
+  }) async {
+    final state = activeStreams[streamId];
+    if (state == null) return null;
+    final (data, offset) = state;
+    if (offset >= data.length) return null;
+    final end = (offset + maxBytes).clamp(0, data.length);
+    activeStreams[streamId] = (data, end);
+    return Uint8List.sublistView(data, offset, end);
+  }
+
+  @override
+  Future<void> closeReadStream(String streamId) async {
+    ops.add('closeReadStream:$streamId');
+    activeStreams.remove(streamId);
   }
 
   @override
@@ -205,6 +287,33 @@ void main() {
         resolved['/storage/emulated/0/Music/Album/track.flac'],
         startsWith('content://com.android.externalstorage.documents/tree/'),
       );
+    });
+
+    test('listEntries includes size & lastModified, openRead streams SAF, and content:// write/delete work', () async {
+      safApi.nextPick = AndroidSafDirectoryPickResult(
+        treeUri: 'content://com.android.externalstorage.documents/tree/primary%3AMusic',
+        displayPath: '/storage/emulated/0/Music',
+      );
+      await backend.pickDirectory();
+
+      final target = '/storage/emulated/0/Music/album/track.flac';
+      await backend.writeBytes(target, Uint8List.fromList(utf8.encode('flac_payload')));
+
+      final entries = await backend.listEntries('/storage/emulated/0/Music', recursive: true);
+      expect(entries, hasLength(1));
+      expect(entries.first.path, target);
+      expect(entries.first.size, 'flac_payload'.length);
+      expect(entries.first.lastModified?.millisecondsSinceEpoch, 1700000000000);
+
+      final streamed = await backend.openRead(target).expand((c) => c).toList();
+      expect(utf8.decode(streamed), 'flac_payload');
+      expect(safApi.ops, contains('closeReadStream:s1'));
+
+      const contentUri = 'content://com.android.externalstorage.documents/document/primary%3AMusic%2Fnote.lrc';
+      await backend.writeBytes(contentUri, Uint8List.fromList(utf8.encode('lrc')));
+      expect(utf8.decode(safApi.filesByUri[contentUri]!), 'lrc');
+      expect(await backend.delete(contentUri), isTrue);
+      expect(safApi.filesByUri.containsKey(contentUri), isFalse);
     });
   });
 }

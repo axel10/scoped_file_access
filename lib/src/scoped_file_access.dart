@@ -88,6 +88,8 @@ abstract final class ScopedFileAccess {
 
   static Future<bool> canAccess(String path) => backend.canAccess(path);
 
+  static Future<bool> canWrite(String path) => backend.canWrite(path);
+
   static Future<void> revokeGrant(String path) => backend.revokeGrant(path);
 
   static Future<List<String>> listGrantedRoots() => backend.listGrantedRoots();
@@ -118,6 +120,24 @@ abstract final class ScopedFileAccess {
     recursive: recursive,
     extensions: extensions,
   );
+
+  static Future<List<ScopedFileEntry>> listEntries(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
+  }) => backend.listEntries(
+    dirPath,
+    recursive: recursive,
+    extensions: extensions,
+  );
+
+  static Stream<Uint8List> openRead(String path) => backend.openRead(path);
+
+  static Future<void> writeStream(
+    String path,
+    Stream<List<int>> stream, {
+    bool overwrite = true,
+  }) => backend.writeStream(path, stream, overwrite: overwrite);
 
   static Future<Uint8List> readBytes(String path) => backend.readBytes(path);
 
@@ -176,10 +196,20 @@ abstract final class ScopedFileAccess {
     Future<T> Function(String readableTarget) action,
   ) => backend.withReadAccess(path, action);
 
+  static Future<T> withNativeTarget<T>(
+    String path,
+    Future<T> Function(ScopedNativeTarget target) action,
+  ) => backend.withNativeTarget(path, action);
+
   static Future<T> withReadAccessMany<T>(
     List<String> paths,
     Future<T> Function(Map<String, String> readableTargets) action,
   ) => backend.withReadAccessMany(paths, action);
+
+  static Future<T> withNativeTargets<T>(
+    List<String> paths,
+    Future<T> Function(Map<String, ScopedNativeTarget> targets) action,
+  ) => backend.withNativeTargets(paths, action);
 
   static Future<T> withWriteAccess<T>(
     Iterable<String> paths,

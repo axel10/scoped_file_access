@@ -37,6 +37,8 @@ abstract class ScopedFileAccessBackend {
 
   Future<bool> canAccess(String path);
 
+  Future<bool> canWrite(String path) => canAccess(path);
+
   Future<void> revokeGrant(String path) async {}
 
   Future<List<String>> listGrantedRoots() async => const <String>[];
@@ -59,7 +61,36 @@ abstract class ScopedFileAccessBackend {
     String dirPath, {
     bool recursive = false,
     List<String>? extensions,
+  }) async {
+    final entries = await listEntries(
+      dirPath,
+      recursive: recursive,
+      extensions: extensions,
+    );
+    return entries.map((e) => e.path).toList(growable: false);
+  }
+
+  Future<List<ScopedFileEntry>> listEntries(
+    String dirPath, {
+    bool recursive = false,
+    List<String>? extensions,
   });
+
+  Stream<Uint8List> openRead(String path) async* {
+    yield await readBytes(path);
+  }
+
+  Future<void> writeStream(
+    String path,
+    Stream<List<int>> stream, {
+    bool overwrite = true,
+  }) async {
+    final chunks = <int>[];
+    await for (final chunk in stream) {
+      chunks.addAll(chunk);
+    }
+    await writeBytes(path, Uint8List.fromList(chunks));
+  }
 
   Future<Uint8List> readBytes(String path);
 
@@ -117,6 +148,14 @@ abstract class ScopedFileAccessBackend {
     Future<T> Function(String readableTarget) action,
   ) => action(path);
 
+  Future<T> withNativeTarget<T>(
+    String path,
+    Future<T> Function(ScopedNativeTarget target) action,
+  ) => withReadAccess(
+    path,
+    (resolved) => action(ScopedNativeTarget(logicalPath: path, target: resolved)),
+  );
+
   Future<T> withReadAccessMany<T>(
     List<String> paths,
     Future<T> Function(Map<String, String> readableTargets) action,
@@ -127,6 +166,20 @@ abstract class ScopedFileAccessBackend {
     }
     return action(map);
   }
+
+  Future<T> withNativeTargets<T>(
+    List<String> paths,
+    Future<T> Function(Map<String, ScopedNativeTarget> targets) action,
+  ) => withReadAccessMany(
+    paths,
+    (resolvedMap) => action({
+      for (final entry in resolvedMap.entries)
+        entry.key: ScopedNativeTarget(
+          logicalPath: entry.key,
+          target: entry.value,
+        ),
+    }),
+  );
 
   Future<T> withWriteAccess<T>(
     Iterable<String> paths,
