@@ -276,6 +276,9 @@ protocol AppleFileAccessHostApi {
   func resolveBookmarkPath(path: String) throws -> String?
   func beginScopedAccess(path: String, holder: String) throws -> Bool
   func endScopedAccess(path: String, holder: String) throws
+  func syncHolderPaths(holder: String, paths: [String], generation: Int64) throws -> [String]
+  func refreshActiveScopes() throws -> [String]
+  func forceRefreshScope(path: String) throws -> Bool
   func getDirectoryDisplayName(path: String) throws -> String?
   func drainPendingOpenedFiles() throws -> [String]
 }
@@ -423,6 +426,51 @@ class AppleFileAccessHostApiSetup {
       }
     } else {
       endScopedAccessChannel.setMessageHandler(nil)
+    }
+    let syncHolderPathsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.scoped_file_access.AppleFileAccessHostApi.syncHolderPaths\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      syncHolderPathsChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let holderArg = args[0] as! String
+        let pathsArg = args[1] as! [String]
+        let generationArg = args[2] as! Int64
+        do {
+          let result = try api.syncHolderPaths(holder: holderArg, paths: pathsArg, generation: generationArg)
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      syncHolderPathsChannel.setMessageHandler(nil)
+    }
+    let refreshActiveScopesChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.scoped_file_access.AppleFileAccessHostApi.refreshActiveScopes\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      refreshActiveScopesChannel.setMessageHandler { _, reply in
+        do {
+          let result = try api.refreshActiveScopes()
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      refreshActiveScopesChannel.setMessageHandler(nil)
+    }
+    let forceRefreshScopeChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.scoped_file_access.AppleFileAccessHostApi.forceRefreshScope\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      forceRefreshScopeChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let pathArg = args[0] as! String
+        do {
+          let result = try api.forceRefreshScope(path: pathArg)
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      forceRefreshScopeChannel.setMessageHandler(nil)
     }
     let getDirectoryDisplayNameChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.scoped_file_access.AppleFileAccessHostApi.getDirectoryDisplayName\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {

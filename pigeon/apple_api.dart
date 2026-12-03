@@ -43,6 +43,12 @@ abstract class AppleFileAccessHostApi {
 
   void endScopedAccess(String path, String holder);
 
+  List<String> syncHolderPaths(String holder, List<String> paths, int generation);
+
+  List<String> refreshActiveScopes();
+
+  bool forceRefreshScope(String path);
+
   String? getDirectoryDisplayName(String path);
 
   List<String> drainPendingOpenedFiles();

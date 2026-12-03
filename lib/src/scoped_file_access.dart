@@ -247,15 +247,18 @@ abstract final class ScopedFileAccess {
   static Future<ScopedAccessLease> holdExclusive(
     String path, {
     required ScopedAccessHolder holder,
-  }) => backend.holdExclusive(path, holder: holder);
+    int? generation,
+  }) => backend.holdExclusive(path, holder: holder, generation: generation);
 
   static Future<void> release(
     String path, {
     required ScopedAccessHolder holder,
   }) => backend.release(path, holder: holder);
 
-  static Future<void> releaseHolder(ScopedAccessHolder holder) =>
-      backend.releaseHolder(holder);
+  static Future<void> releaseHolder(
+    ScopedAccessHolder holder, {
+    int? generation,
+  }) => backend.releaseHolder(holder, generation: generation);
 
   static bool isHeld(String path, {required ScopedAccessHolder holder}) =>
       backend.isHeld(path, holder: holder);
@@ -269,7 +272,18 @@ abstract final class ScopedFileAccess {
   static Future<Set<String>> syncHeldPaths(
     Iterable<String> desiredPaths, {
     required ScopedAccessHolder holder,
-  }) => backend.syncHeldPaths(desiredPaths, holder: holder);
+    int? generation,
+  }) => backend.syncHeldPaths(
+    desiredPaths,
+    holder: holder,
+    generation: generation,
+  );
+
+  static Future<List<String>> refreshActiveScopes() =>
+      backend.refreshActiveScopes();
+
+  static Future<bool> forceRefreshScope(String path) =>
+      backend.forceRefreshScope(path);
 
   /// Provides an FFmpeg-compatible input string for [path]: local paths and
   /// remote URLs are passed directly (with a read lease when needed), while

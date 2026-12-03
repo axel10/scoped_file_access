@@ -89,19 +89,11 @@ final class SystemSecurityScopeProvider: SecurityScopeProviding {
       relativeTo: nil
     )
     #else
-    do {
-      return try url.bookmarkData(
-        options: .minimalBookmark,
-        includingResourceValuesForKeys: nil,
-        relativeTo: nil
-      )
-    } catch {
-      return try url.bookmarkData(
-        options: [],
-        includingResourceValuesForKeys: nil,
-        relativeTo: nil
-      )
-    }
+    return try url.bookmarkData(
+      options: .minimalBookmark,
+      includingResourceValuesForKeys: nil,
+      relativeTo: nil
+    )
     #endif
   }
 
@@ -146,7 +138,7 @@ final class SecurityScopedBookmarkStore {
   init(
     persistence: BookmarkPersisting = UserDefaultsBookmarkPersistence(),
     scopeProvider: SecurityScopeProviding = SystemSecurityScopeProvider(),
-    maxFileBookmarks: Int = 200
+    maxFileBookmarks: Int = 1000
   ) {
     self.persistence = persistence
     self.scopeProvider = scopeProvider
@@ -491,6 +483,11 @@ final class SecurityScopedFileAccessCoordinator {
   private var activeAccessHolders: [String: [String: HolderLeaseState]] = [:]
   private var activeAccessURLs: [String: URL] = [:]
   private var startedSecurityScope: [String: Bool] = [:]
+  /// requestPath → scopeKey for active sessions, avoiding redundant bookmark
+  /// resolution on release and preventing refcount leaks if resolution fails.
+  private var activeRequestScopeKeys: [String: String] = [:]
+  /// Monotonic generation per persistent holder to discard out-of-order async syncs.
+  private var lastGenerationByHolder: [String: Int64] = [:]
   private let stateQueue = DispatchQueue(label: "audio_core.security_scoped_file_access")
 
   /// 未声明 holder 的调用方（文件写入的临时授权、示例页等）。
@@ -502,7 +499,7 @@ final class SecurityScopedFileAccessCoordinator {
     sandboxChecker: @escaping (String) -> Bool = SecurityScopedFileAccessCoordinator.isCurrentSandboxPath,
     sandboxPathResolver: @escaping (String) -> String? = SecurityScopedFileAccessCoordinator.resolveSandboxInternalPath,
     fileExistsChecker: @escaping (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
-    maxFileBookmarks: Int = 200
+    maxFileBookmarks: Int = 1000
   ) {
     self.scopeProvider = scopeProvider
     self.bookmarkStore = SecurityScopedBookmarkStore(
@@ -712,9 +709,207 @@ final class SecurityScopedFileAccessCoordinator {
         }
       }
       activeAccessHolders[key] = holders
+      activeRequestScopeKeys[requestPath] = key
       started = true
     }
     return started
+  }
+
+  /// Atomically synchronizes the active paths held by a persistent [holder],
+  /// ignoring out-of-order requests whose [generation] is older than the latest
+  /// processed generation for that holder.
+  ///
+  /// Acquires any newly needed scopes BEFORE releasing stale scopes so that
+  /// transitions between tracks or roots never leave an authorization gap.
+  func syncHolderPaths(
+    holder: String,
+    paths: [String],
+    generation: Int64
+  ) -> [String] {
+    guard !Self.transientHolders.contains(holder) else { return [] }
+
+    struct ResolvedDesiredPath {
+      let rawPath: String
+      let requestKey: String
+      let scopeKey: String
+      let scopeURL: URL
+    }
+
+    var resolvedItems: [ResolvedDesiredPath] = []
+    var failedPaths: [String] = []
+
+    for rawPath in paths {
+      let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty || sandboxPathResolver(trimmed) != nil {
+        continue
+      }
+      let requestKey = Self.key(forPath: trimmed)
+      guard let (url, parentScopeURL) = try? bookmarkStore.resolveURL(for: trimmed) else {
+        failedPaths.append(trimmed)
+        continue
+      }
+      let target = parentScopeURL ?? url
+      let scopeKey = Self.key(for: target)
+      resolvedItems.append(
+        ResolvedDesiredPath(
+          rawPath: trimmed,
+          requestKey: requestKey,
+          scopeKey: scopeKey,
+          scopeURL: target
+        )
+      )
+    }
+
+    stateQueue.sync {
+      if let lastGen = lastGenerationByHolder[holder], generation < lastGen {
+        failedPaths = []
+        return
+      }
+      lastGenerationByHolder[holder] = generation
+
+      var desiredByScope: [String: Set<String>] = [:]
+      var scopeURLByKey: [String: URL] = [:]
+      var rawPathsByScope: [String: [String]] = [:]
+
+      for item in resolvedItems {
+        desiredByScope[item.scopeKey, default: []].insert(item.requestKey)
+        scopeURLByKey[item.scopeKey] = item.scopeURL
+        rawPathsByScope[item.scopeKey, default: []].append(item.rawPath)
+      }
+
+      var activeDesiredScopes = Set<String>()
+
+      // 1. Acquire / retain all desired scopes FIRST.
+      for (scopeKey, requestKeys) in desiredByScope {
+        if startedSecurityScope[scopeKey] != true {
+          guard let scopeURL = scopeURLByKey[scopeKey],
+                scopeProvider.startAccessing(scopeURL) else {
+            #if DEBUG
+            NSLog("[ScopedFileAccess][DEBUG] syncHolderPaths startAccessing failed: scopeKey=%@ holder=%@ gen=%lld", scopeKey, holder, generation)
+            #endif
+            failedPaths.append(contentsOf: rawPathsByScope[scopeKey] ?? [])
+            continue
+          }
+          activeAccessURLs[scopeKey] = scopeURL
+          startedSecurityScope[scopeKey] = true
+        }
+
+        var holders = activeAccessHolders[scopeKey] ?? [:]
+        holders[holder] = .persistentPaths(requestKeys)
+        activeAccessHolders[scopeKey] = holders
+        for reqKey in requestKeys {
+          activeRequestScopeKeys[reqKey] = scopeKey
+        }
+        activeDesiredScopes.insert(scopeKey)
+      }
+
+      // 2. Release any scopes for this holder that are no longer desired.
+      let existingScopeKeys = Array(activeAccessHolders.keys)
+      for scopeKey in existingScopeKeys where !activeDesiredScopes.contains(scopeKey) {
+        guard var holders = activeAccessHolders[scopeKey],
+              holders[holder] != nil else {
+          continue
+        }
+        holders.removeValue(forKey: holder)
+        if holders.isEmpty {
+          releaseAllAccessLocked(forKey: scopeKey, reason: "syncHolderPaths:\(holder)")
+        } else {
+          activeAccessHolders[scopeKey] = holders
+        }
+      }
+    }
+
+    return failedPaths
+  }
+
+  /// Re-resolves stored bookmarks and re-acquires security scopes for all
+  /// currently active scopes (e.g. after returning from background).
+  /// Returns scope keys that failed to refresh.
+  func refreshActiveScopes() -> [String] {
+    let activeKeys = stateQueue.sync { Array(activeAccessURLs.keys) }
+    var failedScopes: [String] = []
+
+    for scopeKey in activeKeys {
+      let resolution = try? bookmarkStore.resolveURLDetailed(for: scopeKey)
+      let freshTarget = resolution.map { $0.parentScopeURL ?? $0.url }
+      guard let freshTarget else {
+        stateQueue.sync {
+          if activeAccessHolders[scopeKey] != nil {
+            releaseAllAccessLocked(forKey: scopeKey, reason: "refreshActiveScopes:resolveFailed")
+          }
+        }
+        failedScopes.append(scopeKey)
+        continue
+      }
+
+      guard scopeProvider.startAccessing(freshTarget) else {
+        #if DEBUG
+        NSLog("[ScopedFileAccess][DEBUG] refreshActiveScopes startAccessing failed: scopeKey=%@", scopeKey)
+        #endif
+        stateQueue.sync {
+          if activeAccessHolders[scopeKey] != nil {
+            releaseAllAccessLocked(forKey: scopeKey, reason: "refreshActiveScopes:startFailed")
+          }
+        }
+        failedScopes.append(scopeKey)
+        continue
+      }
+
+      stateQueue.sync {
+        guard activeAccessHolders[scopeKey] != nil else {
+          scopeProvider.stopAccessing(freshTarget)
+          return
+        }
+        let oldURL = activeAccessURLs[scopeKey]
+        activeAccessURLs[scopeKey] = freshTarget
+        startedSecurityScope[scopeKey] = true
+        if let oldURL {
+          scopeProvider.stopAccessing(oldURL)
+        }
+      }
+    }
+
+    return failedScopes
+  }
+
+  /// Forces a fresh bookmark resolution and `startAccessing` for [path].
+  func forceRefreshScope(for path: String) -> Bool {
+    if sandboxPathResolver(path) != nil {
+      return true
+    }
+    guard let (url, parentScopeURL) = try? bookmarkStore.resolveURL(for: path) else {
+      return false
+    }
+    let target = parentScopeURL ?? url
+    let scopeKey = Self.key(for: target)
+
+    guard scopeProvider.startAccessing(target) else {
+      #if DEBUG
+      NSLog("[ScopedFileAccess][DEBUG] forceRefreshScope startAccessing failed: scopeKey=%@", scopeKey)
+      #endif
+      stateQueue.sync {
+        if startedSecurityScope[scopeKey] == true {
+          releaseAllAccessLocked(forKey: scopeKey, reason: "forceRefreshScope:startFailed")
+        }
+      }
+      return false
+    }
+
+    stateQueue.sync {
+      if activeAccessHolders[scopeKey] != nil {
+        let oldURL = activeAccessURLs[scopeKey]
+        activeAccessURLs[scopeKey] = target
+        startedSecurityScope[scopeKey] = true
+        if let oldURL {
+          scopeProvider.stopAccessing(oldURL)
+        }
+      } else {
+        // No active holders yet; verify it starts cleanly and leave acquisition
+        // to the caller's syncHolderPaths/beginScopedAccess so refcounts balance.
+        scopeProvider.stopAccessing(target)
+      }
+    }
+    return true
   }
 
   /// Starts and immediately stops the stored bookmark to verify it still works.
@@ -817,8 +1012,11 @@ final class SecurityScopedFileAccessCoordinator {
       return
     }
     let requestKey = Self.key(forPath: path)
+    let cachedScopeKey = stateQueue.sync { activeRequestScopeKeys[requestKey] }
     let scopeKey: String
-    if let resolved = try? bookmarkStore.resolveURL(for: path) {
+    if let cachedScopeKey {
+      scopeKey = cachedScopeKey
+    } else if let resolved = try? bookmarkStore.resolveURL(for: path) {
       scopeKey = Self.key(for: resolved.parentScopeURL ?? resolved.url)
     } else {
       scopeKey = requestKey
@@ -888,6 +1086,7 @@ final class SecurityScopedFileAccessCoordinator {
     activeAccessHolders[key] = nil
     activeAccessURLs[key] = nil
     startedSecurityScope[key] = nil
+    activeRequestScopeKeys = activeRequestScopeKeys.filter { $0.value != key }
   }
 
   private static func key(for url: URL) -> String {

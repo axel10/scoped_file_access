@@ -44,9 +44,24 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   final Map<String, ScopedAccessLease> _held = <String, ScopedAccessLease>{};
   final Map<String, Future<ScopedAccessLease>> _pending =
       <String, Future<ScopedAccessLease>>{};
+  final Map<ScopedAccessHolder, int> _holderGenerations =
+      <ScopedAccessHolder, int>{};
 
   static String _key(ScopedAccessHolder holder, String path) =>
       '${holder.id}|$path';
+
+  int _resolveGeneration(ScopedAccessHolder holder, int? requested) {
+    final current = _holderGenerations[holder] ?? 0;
+    if (requested != null) {
+      if (requested > current) {
+        _holderGenerations[holder] = requested;
+      }
+      return requested;
+    }
+    final next = current + 1;
+    _holderGenerations[holder] = next;
+    return next;
+  }
 
   @override
   void configureSandbox({
@@ -407,7 +422,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   }) async* {
     final norm = normalizePath(dirPath);
     if (norm.isEmpty || !_isLocalFilePath(norm)) return;
-    final lease = await hold(norm, holder: ScopedAccessHolder.scanner);
+    final acquired = await _beginRaw(norm, ScopedAccessHolder.reader);
     try {
       yield* posixStreamEntries(
         norm,
@@ -415,7 +430,9 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
         extensions: extensions,
       );
     } finally {
-      await lease.release();
+      if (acquired) {
+        await _endRaw(norm, ScopedAccessHolder.reader);
+      }
     }
   }
 
@@ -530,10 +547,22 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
     ScopedAccessHolder holder,
     String key,
   ) async {
+    final startGen = _holderGenerations[holder] ?? 0;
     var granted = await _beginRaw(normalized, holder);
     if (!granted) {
       await registerPersistentGrant(normalized);
       granted = await _beginRaw(normalized, holder);
+    }
+
+    if (holder.isPersistent && (_holderGenerations[holder] ?? 0) != startGen) {
+      if (granted && !_held.containsKey(key)) {
+        await _endRaw(normalized, holder);
+      }
+      return ScopedAccessLease(
+        path: normalized,
+        holder: holder,
+        granted: _held[key]?.granted ?? false,
+      );
     }
 
     late final ScopedAccessLease lease;
@@ -558,12 +587,56 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   Future<ScopedAccessLease> holdExclusive(
     String path, {
     required ScopedAccessHolder holder,
+    int? generation,
   }) async {
     final normalized = normalizePath(path);
     if (normalized.isEmpty || !_isLocalFilePath(normalized)) {
-      await releaseHolder(holder);
+      await releaseHolder(holder, generation: generation);
       return ScopedAccessLease(path: normalized, holder: holder, granted: true);
     }
+    if (holder.isPersistent) {
+      final effectiveGen = _resolveGeneration(holder, generation);
+      if (effectiveGen < (_holderGenerations[holder] ?? 0)) {
+        return ScopedAccessLease(
+          path: normalized,
+          holder: holder,
+          granted: false,
+        );
+      }
+      var failed = await syncHeldPaths(
+        <String>[normalized],
+        holder: holder,
+        generation: effectiveGen,
+      );
+      if (failed.contains(normalized) &&
+          effectiveGen >= (_holderGenerations[holder] ?? 0)) {
+        await registerPersistentGrant(normalized);
+        if (effectiveGen >= (_holderGenerations[holder] ?? 0)) {
+          failed = await syncHeldPaths(
+            <String>[normalized],
+            holder: holder,
+            generation: effectiveGen,
+          );
+        }
+      }
+      if (effectiveGen < (_holderGenerations[holder] ?? 0)) {
+        return ScopedAccessLease(
+          path: normalized,
+          holder: holder,
+          granted: false,
+        );
+      }
+      final lease = _held[_key(holder, normalized)];
+      if (lease != null && !failed.contains(normalized)) {
+        return lease;
+      }
+      return ScopedAccessLease(
+        path: normalized,
+        holder: holder,
+        granted: false,
+      );
+    }
+
     final targetKey = _key(holder, normalized);
     final lease = await hold(normalized, holder: holder);
 
@@ -593,7 +666,18 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   }
 
   @override
-  Future<void> releaseHolder(ScopedAccessHolder holder) async {
+  Future<void> releaseHolder(
+    ScopedAccessHolder holder, {
+    int? generation,
+  }) async {
+    if (holder.isPersistent) {
+      await syncHeldPaths(
+        const <String>[],
+        holder: holder,
+        generation: generation,
+      );
+      return;
+    }
     final keys = _held.entries
         .where((e) => e.value.holder == holder)
         .map((e) => e.key)
@@ -603,6 +687,89 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
       if (lease != null) {
         await lease.release();
       }
+    }
+  }
+
+  @override
+  Future<Set<String>> syncHeldPaths(
+    Iterable<String> desiredPaths, {
+    required ScopedAccessHolder holder,
+    int? generation,
+  }) async {
+    if (!holder.isPersistent) {
+      return super.syncHeldPaths(
+        desiredPaths,
+        holder: holder,
+        generation: generation,
+      );
+    }
+    final effectiveGen = _resolveGeneration(holder, generation);
+    if (effectiveGen < (_holderGenerations[holder] ?? 0)) {
+      return const <String>{};
+    }
+
+    final desired = desiredPaths
+        .map(normalizePath)
+        .where((path) => path.isNotEmpty && _isLocalFilePath(path))
+        .toSet();
+
+    late final List<String> failedList;
+    try {
+      failedList = await _hostApi.syncHolderPaths(
+        holder.id,
+        desired.toList(growable: false),
+        effectiveGen,
+      );
+    } catch (e) {
+      debugPrint('[ScopedFileAccess] syncHolderPaths failed ($holder): $e');
+      return desired;
+    }
+
+    if (effectiveGen < (_holderGenerations[holder] ?? 0)) {
+      return const <String>{};
+    }
+
+    final failed = failedList.map(normalizePath).toSet();
+    _held.removeWhere((_, lease) => lease.holder == holder);
+    for (final path in desired) {
+      if (failed.contains(path)) continue;
+      final key = _key(holder, path);
+      late final ScopedAccessLease lease;
+      lease = ScopedAccessLease(
+        path: path,
+        holder: holder,
+        granted: true,
+        onRelease: () async {
+          if (identical(_held[key], lease)) {
+            _held.remove(key);
+            await _endRaw(path, holder);
+          }
+        },
+      );
+      _held[key] = lease;
+    }
+    return failed;
+  }
+
+  @override
+  Future<List<String>> refreshActiveScopes() async {
+    try {
+      return await _hostApi.refreshActiveScopes();
+    } catch (e) {
+      debugPrint('[ScopedFileAccess] refreshActiveScopes failed: $e');
+      return const <String>[];
+    }
+  }
+
+  @override
+  Future<bool> forceRefreshScope(String path) async {
+    final normalized = normalizePath(path);
+    if (normalized.isEmpty || !_isLocalFilePath(normalized)) return true;
+    try {
+      return await _hostApi.forceRefreshScope(normalized);
+    } catch (e) {
+      debugPrint('[ScopedFileAccess] forceRefreshScope failed ($normalized): $e');
+      return false;
     }
   }
 
@@ -624,11 +791,10 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
     WriteMode mode = WriteMode.directOrStage,
   }) {
     final norm = normalizePath(targetPath);
-    // 必须持父目录的租约，不能持文件：Apple 的 security-scoped bookmark 是按
-    // 用户授权的目录保存的，对目录内的单个文件路径 begin 会解析不到。
-    // 持目录也顺便覆盖了 stagedWrite 里的 commit 阶段。
+    // 同时覆盖目标文件路径本身与父目录：既支持单文件精确书签写入，也兼容父目录向上解析及 atomic 临时文件提交。
     final dir = p.dirname(norm);
-    return withWriteAccess(<String>[dir], () {
+    final targetPaths = dir == norm ? <String>[norm] : <String>[norm, dir];
+    return withWriteAccess(targetPaths, () {
       if (mode == WriteMode.atomic) {
         return stagedWrite(norm, action, overwrite: overwrite);
       }

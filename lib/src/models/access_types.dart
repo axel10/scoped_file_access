@@ -95,6 +95,14 @@ enum ScopedAccessHolder {
   /// Stable identifier passed across platform channels.
   final String id;
 
+  /// Long-lived holders whose active path sets are reconciled atomically on the
+  /// native side via `syncHolderPaths`.
+  bool get isPersistent =>
+      this == scanner || this == playback || this == sharing;
+
+  /// Short-lived reference-counted holders used around individual I/O actions.
+  bool get isTransient => !isPersistent;
+
   @override
   String toString() => id;
 }

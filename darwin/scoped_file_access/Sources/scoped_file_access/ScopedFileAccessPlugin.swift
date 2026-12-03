@@ -179,6 +179,18 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
     fileAccess.releaseAccess(for: path, holder: holder)
   }
 
+  func syncHolderPaths(holder: String, paths: [String], generation: Int64) throws -> [String] {
+    fileAccess.syncHolderPaths(holder: holder, paths: paths, generation: generation)
+  }
+
+  func refreshActiveScopes() throws -> [String] {
+    fileAccess.refreshActiveScopes()
+  }
+
+  func forceRefreshScope(path: String) throws -> Bool {
+    fileAccess.forceRefreshScope(for: path)
+  }
+
   func getDirectoryDisplayName(path: String) throws -> String? {
     Self.resolveDisplayName(forPath: path)
   }
@@ -388,12 +400,12 @@ extension ScopedFileAccessPlugin: UIDocumentPickerDelegate {
       }
 
       let path = url.standardizedFileURL.resolvingSymlinksInPath().path
-      guard Self.isDirectoryReadable(path: path) else {
+      guard Self.isDirectoryReadable(path: path),
+            fileAccess.registerPersistentAccess(for: url) else {
         continuation.resume(returning: AppleDirectoryPickResult(path: nil, denied: true))
         return
       }
 
-      _ = fileAccess.registerPersistentAccess(for: url)
       continuation.resume(returning: AppleDirectoryPickResult(path: path, denied: false))
 
     case .files(let continuation):

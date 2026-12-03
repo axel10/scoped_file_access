@@ -1,13 +1,24 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scoped_file_access/scoped_file_access.dart';
 import 'package:scoped_file_access/testing.dart';
 
 class _FakeAppleHostApi extends AppleFileAccessHostApi {
   final List<(String op, String path, String holder)> scopeEvents = [];
+  final List<(String holder, List<String> paths, int generation)> syncCalls = [];
+  final Map<String, Set<String>> activeByHolder = {};
+  final Map<String, int> lastGenByHolder = {};
   final Map<String, String> bookmarkResolutions = {};
   final Set<String> persistentPaths = {};
   AppleDirectoryPickResult nextDirectoryResult = AppleDirectoryPickResult();
   bool beginResult = true;
+  Duration? syncDelay;
+  int refreshCalls = 0;
+  final List<String> forceRefreshCalls = [];
+  bool forceRefreshResult = true;
 
   @override
   Future<AppleDirectoryPickResult> pickAndAuthorizeDirectory() async =>
@@ -45,12 +56,65 @@ class _FakeAppleHostApi extends AppleFileAccessHostApi {
   @override
   Future<bool> beginScopedAccess(String path, String holder) async {
     scopeEvents.add(('begin', path, holder));
+    if (beginResult) {
+      activeByHolder.putIfAbsent(holder, () => <String>{}).add(path);
+    }
     return beginResult;
   }
 
   @override
   Future<void> endScopedAccess(String path, String holder) async {
     scopeEvents.add(('end', path, holder));
+    activeByHolder[holder]?.remove(path);
+  }
+
+  @override
+  Future<List<String>> syncHolderPaths(
+    String holder,
+    List<String> paths,
+    int generation,
+  ) async {
+    syncCalls.add((holder, List<String>.from(paths), generation));
+    if (syncDelay != null) {
+      await Future<void>.delayed(syncDelay!);
+    }
+    final lastGen = lastGenByHolder[holder];
+    if (lastGen != null && generation < lastGen) {
+      return const <String>[];
+    }
+    lastGenByHolder[holder] = generation;
+
+    final current = activeByHolder.putIfAbsent(holder, () => <String>{});
+    final desired = paths.toSet();
+    final failed = <String>[];
+
+    for (final p in desired) {
+      if (!current.contains(p)) {
+        scopeEvents.add(('begin', p, holder));
+        if (beginResult) {
+          current.add(p);
+        } else {
+          failed.add(p);
+        }
+      }
+    }
+    for (final stale in current.where((p) => !desired.contains(p)).toList()) {
+      scopeEvents.add(('end', stale, holder));
+      current.remove(stale);
+    }
+    return failed;
+  }
+
+  @override
+  Future<List<String>> refreshActiveScopes() async {
+    refreshCalls++;
+    return const <String>[];
+  }
+
+  @override
+  Future<bool> forceRefreshScope(String path) async {
+    forceRefreshCalls.add(path);
+    return forceRefreshResult;
   }
 
   @override
@@ -61,6 +125,8 @@ class _FakeAppleHostApi extends AppleFileAccessHostApi {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('AppleScopedFileAccessBackend', () {
     late _FakeAppleHostApi hostApi;
     late AppleScopedFileAccessBackend backend;
@@ -189,6 +255,137 @@ void main() {
         hostApi.scopeEvents,
         contains(('end', '/music/a', ScopedAccessHolder.playback.id)),
       );
+    });
+
+    test('streamEntries uses transient reader holder and never revokes scanner lease', () async {
+      final tempDir = await Directory.systemTemp.createTemp('sfa_stream_');
+      try {
+        await File('${tempDir.path}/a.flac').writeAsBytes(const [1, 2, 3]);
+        await backend.hold(tempDir.path, holder: ScopedAccessHolder.scanner);
+
+        final entries = await backend.streamEntries(tempDir.path).toList();
+        expect(entries.length, 1);
+        expect(backend.isHeld(tempDir.path, holder: ScopedAccessHolder.scanner), isTrue);
+        expect(
+          hostApi.activeByHolder[ScopedAccessHolder.scanner.id],
+          contains(AppleScopedFileAccessBackend.normalizeApplePath(tempDir.path)),
+        );
+        expect(
+          hostApi.scopeEvents.where((e) => e.$1 == 'end' && e.$3 == ScopedAccessHolder.scanner.id),
+          isEmpty,
+        );
+        expect(
+          hostApi.scopeEvents,
+          containsAllInOrder([
+            ('begin', AppleScopedFileAccessBackend.normalizeApplePath(tempDir.path), ScopedAccessHolder.reader.id),
+            ('end', AppleScopedFileAccessBackend.normalizeApplePath(tempDir.path), ScopedAccessHolder.reader.id),
+          ]),
+        );
+      } finally {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('out-of-order concurrent holdExclusive with stale generation never drops newer track', () async {
+      hostApi.syncDelay = const Duration(milliseconds: 20);
+      final staleFuture = backend.holdExclusive(
+        '/music/old.flac',
+        holder: ScopedAccessHolder.playback,
+        generation: 1,
+      );
+      final newerFuture = backend.holdExclusive(
+        '/music/new.flac',
+        holder: ScopedAccessHolder.playback,
+        generation: 2,
+      );
+      await Future.wait([staleFuture, newerFuture]);
+
+      // Even if a stale generation=1 arrives late, it must not clobber generation=2.
+      await backend.holdExclusive(
+        '/music/very_old.flac',
+        holder: ScopedAccessHolder.playback,
+        generation: 1,
+      );
+
+      expect(
+        backend.heldPaths(holder: ScopedAccessHolder.playback),
+        {'/music/new.flac'},
+      );
+      expect(
+        hostApi.activeByHolder[ScopedAccessHolder.playback.id],
+        {'/music/new.flac'},
+      );
+    });
+
+    test('withWritableFile requests write access on target file (and parent dir for atomic)', () async {
+      final tempDir = await Directory.systemTemp.createTemp('sfa_writable_');
+      const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pathProviderChannel, (call) async {
+        if (call.method == 'getTemporaryDirectory') {
+          return tempDir.path;
+        }
+        return null;
+      });
+      addTearDown(() async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathProviderChannel, null);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final singleTarget = '${tempDir.path}/single.flac';
+      await backend.withWritableFile(
+        singleTarget,
+        (writable) async => writable,
+        mode: WriteMode.directOrStage,
+      );
+      final normSingle = AppleScopedFileAccessBackend.normalizeApplePath(singleTarget);
+      final normTempDir = AppleScopedFileAccessBackend.normalizeApplePath(tempDir.path);
+      expect(
+        hostApi.scopeEvents,
+        containsAllInOrder([
+          ('begin', normSingle, ScopedAccessHolder.writer.id),
+          ('begin', normTempDir, ScopedAccessHolder.writer.id),
+          ('end', normSingle, ScopedAccessHolder.writer.id),
+          ('end', normTempDir, ScopedAccessHolder.writer.id),
+        ]),
+      );
+
+      hostApi.scopeEvents.clear();
+      final subDir = Directory('${tempDir.path}/folder');
+      await subDir.create(recursive: true);
+      final atomicTarget = '${subDir.path}/atomic.flac';
+      await backend.withWritableFile(
+        atomicTarget,
+        (writable) async {
+          await File(writable).writeAsBytes(const [1, 2, 3]);
+          return writable;
+        },
+        mode: WriteMode.atomic,
+      );
+      final normAtomic = AppleScopedFileAccessBackend.normalizeApplePath(atomicTarget);
+      final normParent = AppleScopedFileAccessBackend.normalizeApplePath(subDir.path);
+      expect(
+        hostApi.scopeEvents,
+        containsAll([
+          ('begin', normAtomic, ScopedAccessHolder.writer.id),
+          ('begin', normParent, ScopedAccessHolder.writer.id),
+          ('end', normAtomic, ScopedAccessHolder.writer.id),
+          ('end', normParent, ScopedAccessHolder.writer.id),
+        ]),
+      );
+      expect(await File(atomicTarget).readAsBytes(), const [1, 2, 3]);
+    });
+
+    test('refreshActiveScopes and forceRefreshScope delegate to hostApi', () async {
+      await backend.refreshActiveScopes();
+      expect(hostApi.refreshCalls, 1);
+
+      final ok = await backend.forceRefreshScope('/private/var/mobile/song.flac');
+      expect(ok, isTrue);
+      expect(hostApi.forceRefreshCalls, ['/var/mobile/song.flac']);
     });
   });
 }

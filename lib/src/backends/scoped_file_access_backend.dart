@@ -259,6 +259,7 @@ abstract class ScopedFileAccessBackend {
   Future<ScopedAccessLease> holdExclusive(
     String path, {
     required ScopedAccessHolder holder,
+    int? generation,
   }) async {
     return hold(path, holder: holder);
   }
@@ -268,7 +269,10 @@ abstract class ScopedFileAccessBackend {
     required ScopedAccessHolder holder,
   }) async {}
 
-  Future<void> releaseHolder(ScopedAccessHolder holder) async {}
+  Future<void> releaseHolder(
+    ScopedAccessHolder holder, {
+    int? generation,
+  }) async {}
 
   bool isHeld(String path, {required ScopedAccessHolder holder}) => false;
 
@@ -281,6 +285,7 @@ abstract class ScopedFileAccessBackend {
   Future<Set<String>> syncHeldPaths(
     Iterable<String> desiredPaths, {
     required ScopedAccessHolder holder,
+    int? generation,
   }) async {
     final desired = desiredPaths
         .map(normalizePath)
@@ -302,6 +307,14 @@ abstract class ScopedFileAccessBackend {
     }
     return failed;
   }
+
+  /// Re-resolves stored bookmarks and re-acquires active security scopes on
+  /// Apple platforms (e.g. after returning from background). Returns paths or
+  /// scope keys that failed to refresh.
+  Future<List<String>> refreshActiveScopes() async => const <String>[];
+
+  /// Forces a fresh bookmark resolution and scope acquisition for [path].
+  Future<bool> forceRefreshScope(String path) async => true;
 
   /// Provides an FFmpeg-compatible input string for [path]: local filesystem
   /// paths and non-content URIs (e.g. `http://`) are passed directly (holding
