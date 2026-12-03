@@ -46,6 +46,21 @@ abstract final class ScopedFileAccess {
     }
   }
 
+  /// 该平台是否需要「会话级持久访问」才能读取已配置的根。
+  ///
+  /// Apple（bookmark）与 Linux（portal documentId）为 true，Android 与桌面为
+  /// false。用它决定要不要做「启动时恢复书签 / 同步租约」这类平台专属动作。
+  ///
+  /// **不要**用它决定要不要调 [hold] / [release]：那些原语在非 Apple 平台
+  /// 内部就是 no-op，判了只会让每条调用路径都要理解 Apple 的租约模型。
+  static bool get supportsPersistentGrants =>
+      backend.supportsPersistentGrants;
+
+  /// @Deprecated 用 [supportsPersistentGrants] 或直接无条件调用原语。
+  @Deprecated(
+    '调用方不应判断平台。租约原语在非 Apple 平台是 no-op，直接调用即可；'
+    '需要平台专属行为时用 supportsPersistentGrants。',
+  )
   static bool get usesScopedLeases => backend.usesScopedLeases;
 
   // ---------------------------------------------------------------------------
@@ -149,6 +164,9 @@ abstract final class ScopedFileAccess {
 
   static Future<List<String>> listGrantedRoots() => backend.listGrantedRoots();
 
+  /// @Deprecated 用 [resolvePath]：它内部已经包含 bookmark 解析与沙盒 UUID
+  /// 迁移，是调用方唯一需要知道的「把存下来的路径变成可用路径」入口。
+  @Deprecated('用 resolvePath；它已包含 bookmark 解析与沙盒迁移。')
   static Future<String?> resolveBookmarkPath(String path) =>
       backend.resolveBookmarkPath(path);
 

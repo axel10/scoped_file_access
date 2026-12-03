@@ -13,7 +13,24 @@ typedef _NativeCloseFn = int Function(int fd);
 /// Platform backend contract implemented per OS (Apple, Android, Linux, Desktop)
 /// or mocked with an in-memory implementation during unit tests.
 abstract class ScopedFileAccessBackend {
-  /// Whether this platform uses explicit security-scoped leases.
+  /// 该平台是否需要「会话级持久访问」才能读取已配置的根。
+  ///
+  /// - Apple：靠 security-scoped bookmark，begin/end 必须配对；
+  /// - Linux：靠 documentId 恢复挂载点；
+  /// - Android / 桌面：不需要。Android 的 SAF 授权由 grant store 维护，
+  ///   属于另一套机制，不参与会话租约，所以这里是 false。
+  ///
+  /// 调用方用它决定「要不要做启动时的 bookmark 恢复 / 租约同步」这类平台专属
+  /// 动作，**不要**用它决定「要不要调 hold/release」——那些原语在非 Apple
+  /// 平台上本身就是 no-op，判了纯属多余。
+  bool get supportsPersistentGrants => false;
+
+  /// @Deprecated 调用方不应判断平台。租约原语在非 Apple 平台内部是 no-op，
+  /// 直接调用即可；需要区分平台专属行为时用 [supportsPersistentGrants]。
+  @Deprecated(
+    '调用方不应判断平台。租约原语在非 Apple 平台是 no-op，直接调用即可；'
+    '需要平台专属行为时用 supportsPersistentGrants。',
+  )
   bool get usesScopedLeases => false;
 
   // ---------------------------------------------------------------------------

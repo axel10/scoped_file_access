@@ -39,6 +39,9 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
   bool get _isIOS => _isIOSOverride ?? Platform.isIOS;
 
   @override
+  bool get supportsPersistentGrants => true;
+
+  @override
   bool get usesScopedLeases => true;
 
   final Map<String, ScopedAccessLease> _held = <String, ScopedAccessLease>{};

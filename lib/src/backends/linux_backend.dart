@@ -21,6 +21,11 @@ class LinuxScopedFileAccessBackend extends DesktopScopedFileAccessBackend {
   final LinuxDirectoryAccess _portalAccess;
   final GrantKeyValueStorage _storage;
 
+  /// Linux 的持久访问靠 XDG Portal 的 documentId 恢复，虽然不涉及
+  /// security-scoped 租约，但与 Apple 一样需要启动时做一次恢复动作。
+  @override
+  bool get supportsPersistentGrants => true;
+
   bool? _isFlatpakCached;
   Map<String, String>? _documentIds;
 
