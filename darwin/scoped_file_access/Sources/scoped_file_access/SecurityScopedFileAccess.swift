@@ -15,6 +15,17 @@ extension AppleAccessHolder {
     case .fallback: return "default"
     }
   }
+
+  /// Long-lived holders use path sets; transient holders use refcounts.
+  /// Exhaustive on purpose: adding a holder must force an explicit decision
+  /// here and in Dart's `ScopedAccessHolder.isPersistent`. This must match
+  /// the Dart side case by case — the two ledgers are otherwise incompatible.
+  var isPersistent: Bool {
+    switch self {
+    case .scanner, .playback, .sharing: return true
+    case .writer, .reader, .fallback: return false
+    }
+  }
 }
 
 protocol BookmarkPersisting: AnyObject {
@@ -470,11 +481,11 @@ final class SecurityScopedFileAccessCoordinator {
   /// reads/writes may touch the exact same path simultaneously.
   /// Long-lived holders (`scanner`, `playback`, `sharing`, `converter`, etc.) use
   /// idempotent path sets so Hot Restart or duplicate `begin` calls never leak counts.
-  private static let transientHolders: Set<String> = [
-    AppleAccessHolder.reader.scopeHolderId,
-    AppleAccessHolder.writer.scopeHolderId,
-    AppleAccessHolder.fallback.scopeHolderId,
-  ]
+  private static let transientHolders: Set<String> = Set(
+    AppleAccessHolder.allCases
+      .filter { !$0.isPersistent }
+      .map(\.scopeHolderId)
+  )
 
   private enum HolderLeaseState {
     case transientCount(Int)

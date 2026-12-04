@@ -110,8 +110,19 @@ enum ScopedAccessHolder {
 
   /// Long-lived holders whose active path sets are reconciled atomically on the
   /// native side via `syncHolderPaths`.
-  bool get isPersistent =>
-      this == scanner || this == playback || this == sharing;
+  ///
+  /// Exhaustive on purpose: adding a holder must force an explicit decision
+  /// here and in Swift's `AppleAccessHolder.isPersistent`. A default of
+  /// "transient" on one side and "persistent" on the other silently breaks
+  /// the per-holder ledger.
+  bool get isPersistent => switch (this) {
+    ScopedAccessHolder.scanner => true,
+    ScopedAccessHolder.playback => true,
+    ScopedAccessHolder.sharing => true,
+    ScopedAccessHolder.writer => false,
+    ScopedAccessHolder.reader => false,
+    ScopedAccessHolder.fallback => false,
+  };
 
   static ScopedAccessHolder fromWire(apple_api.AppleAccessHolder wire) =>
       switch (wire) {
