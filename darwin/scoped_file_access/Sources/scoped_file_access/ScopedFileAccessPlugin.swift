@@ -171,16 +171,16 @@ public class ScopedFileAccessPlugin: NSObject, FlutterPlugin, AppleFileAccessHos
     fileAccess.resolveBookmarkPath(for: path)
   }
 
-  func beginScopedAccess(path: String, holder: String) throws -> Bool {
-    fileAccess.beginScopedAccess(for: path, holder: holder)
+  func beginScopedAccess(path: String, holder: AppleAccessHolder) throws -> Bool {
+    fileAccess.beginScopedAccess(for: path, holder: holder.scopeHolderId)
   }
 
-  func endScopedAccess(path: String, holder: String) throws {
-    fileAccess.releaseAccess(for: path, holder: holder)
+  func endScopedAccess(path: String, holder: AppleAccessHolder) throws {
+    fileAccess.releaseAccess(for: path, holder: holder.scopeHolderId)
   }
 
-  func syncHolderPaths(holder: String, paths: [String], generation: Int64) throws -> [String] {
-    fileAccess.syncHolderPaths(holder: holder, paths: paths, generation: generation)
+  func syncHolderPaths(holder: AppleAccessHolder, paths: [String], generation: Int64) throws -> [String] {
+    fileAccess.syncHolderPaths(holder: holder.scopeHolderId, paths: paths, generation: generation)
   }
 
   func refreshActiveScopes() throws -> [String] {

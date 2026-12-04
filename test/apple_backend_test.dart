@@ -54,7 +54,8 @@ class _FakeAppleHostApi extends AppleFileAccessHostApi {
       bookmarkResolutions[path] ?? path;
 
   @override
-  Future<bool> beginScopedAccess(String path, String holder) async {
+  Future<bool> beginScopedAccess(String path, AppleAccessHolder holderEnum) async {
+    final holder = ScopedAccessHolder.fromWire(holderEnum).id;
     scopeEvents.add(('begin', path, holder));
     if (beginResult) {
       activeByHolder.putIfAbsent(holder, () => <String>{}).add(path);
@@ -63,17 +64,19 @@ class _FakeAppleHostApi extends AppleFileAccessHostApi {
   }
 
   @override
-  Future<void> endScopedAccess(String path, String holder) async {
+  Future<void> endScopedAccess(String path, AppleAccessHolder holderEnum) async {
+    final holder = ScopedAccessHolder.fromWire(holderEnum).id;
     scopeEvents.add(('end', path, holder));
     activeByHolder[holder]?.remove(path);
   }
 
   @override
   Future<List<String>> syncHolderPaths(
-    String holder,
+    AppleAccessHolder holderEnum,
     List<String> paths,
     int generation,
   ) async {
+    final holder = ScopedAccessHolder.fromWire(holderEnum).id;
     syncCalls.add((holder, List<String>.from(paths), generation));
     if (syncDelay != null) {
       await Future<void>.delayed(syncDelay!);

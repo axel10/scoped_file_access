@@ -722,7 +722,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
     late final List<String> failedList;
     try {
       failedList = await _hostApi.syncHolderPaths(
-        holder.id,
+        holder.pigeon,
         desired.toList(growable: false),
         effectiveGen,
       );
@@ -869,7 +869,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
 
   Future<bool> _beginRaw(String path, ScopedAccessHolder holder) async {
     try {
-      return await _hostApi.beginScopedAccess(path, holder.id);
+      return await _hostApi.beginScopedAccess(path, holder.pigeon);
     } catch (e) {
       debugPrint('[ScopedFileAccess] beginScopedAccess failed ($path): $e');
       return false;
@@ -878,7 +878,7 @@ class AppleScopedFileAccessBackend extends ScopedFileAccessBackend
 
   Future<void> _endRaw(String path, ScopedAccessHolder holder) async {
     try {
-      await _hostApi.endScopedAccess(path, holder.id);
+      await _hostApi.endScopedAccess(path, holder.pigeon);
     } catch (_) {}
   }
 

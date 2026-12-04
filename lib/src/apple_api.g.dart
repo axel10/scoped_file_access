@@ -107,6 +107,20 @@ int _deepHash(Object? value) {
 }
 
 
+/// Holder identity shared by Dart and Apple native code.
+///
+/// Pigeon generates the matching Swift enum, so adding or renaming a holder
+/// breaks compilation on both sides instead of silently breaking lease
+/// accounting. Keep the wire values in sync with [ScopedAccessHolder.id].
+enum AppleAccessHolder {
+  scanner,
+  playback,
+  sharing,
+  writer,
+  reader,
+  fallback;
+}
+
 class AppleDirectoryPickResult {
   AppleDirectoryPickResult({
     this.path,
@@ -165,8 +179,11 @@ class _PigeonCodec extends StandardMessageCodec {
     if (value is int) {
       buffer.putUint8(4);
       buffer.putInt64(value);
-    }    else if (value is AppleDirectoryPickResult) {
+    }    else if (value is AppleAccessHolder) {
       buffer.putUint8(129);
+      writeValue(buffer, value.index);
+    }    else if (value is AppleDirectoryPickResult) {
+      buffer.putUint8(130);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -177,6 +194,9 @@ class _PigeonCodec extends StandardMessageCodec {
   Object? readValueOfType(int type, ReadBuffer buffer) {
     switch (type) {
       case 129:
+        final value = readValue(buffer) as int?;
+        return value == null ? null : AppleAccessHolder.values[value];
+      case 130:
         return AppleDirectoryPickResult.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
@@ -326,7 +346,7 @@ class AppleFileAccessHostApi {
     return pigeonVar_replyValue as String?;
   }
 
-  Future<bool> beginScopedAccess(String path, String holder) async {
+  Future<bool> beginScopedAccess(String path, AppleAccessHolder holder) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AppleFileAccessHostApi.beginScopedAccess$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
@@ -344,7 +364,7 @@ class AppleFileAccessHostApi {
     return pigeonVar_replyValue! as bool;
   }
 
-  Future<void> endScopedAccess(String path, String holder) async {
+  Future<void> endScopedAccess(String path, AppleAccessHolder holder) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AppleFileAccessHostApi.endScopedAccess$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
@@ -361,7 +381,7 @@ class AppleFileAccessHostApi {
     ;
   }
 
-  Future<List<String>> syncHolderPaths(String holder, List<String> paths, int generation) async {
+  Future<List<String>> syncHolderPaths(AppleAccessHolder holder, List<String> paths, int generation) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.scoped_file_access.AppleFileAccessHostApi.syncHolderPaths$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,

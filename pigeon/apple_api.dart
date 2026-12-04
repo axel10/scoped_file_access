@@ -18,6 +18,20 @@ class AppleDirectoryPickResult {
   bool denied;
 }
 
+/// Holder identity shared by Dart and Apple native code.
+///
+/// Pigeon generates the matching Swift enum, so adding or renaming a holder
+/// breaks compilation on both sides instead of silently breaking lease
+/// accounting. Keep the wire values in sync with [ScopedAccessHolder.id].
+enum AppleAccessHolder {
+  scanner,
+  playback,
+  sharing,
+  writer,
+  reader,
+  fallback,
+}
+
 @HostApi()
 abstract class AppleFileAccessHostApi {
   @async
@@ -39,11 +53,15 @@ abstract class AppleFileAccessHostApi {
 
   String? resolveBookmarkPath(String path);
 
-  bool beginScopedAccess(String path, String holder);
+  bool beginScopedAccess(String path, AppleAccessHolder holder);
 
-  void endScopedAccess(String path, String holder);
+  void endScopedAccess(String path, AppleAccessHolder holder);
 
-  List<String> syncHolderPaths(String holder, List<String> paths, int generation);
+  List<String> syncHolderPaths(
+    AppleAccessHolder holder,
+    List<String> paths,
+    int generation,
+  );
 
   List<String> refreshActiveScopes();
 

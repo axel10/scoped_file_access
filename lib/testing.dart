@@ -7,6 +7,7 @@ export 'src/android_api.g.dart'
         AndroidSafStatResult;
 export 'src/apple_api.g.dart'
     show
+        AppleAccessHolder,
         AppleDirectoryPickResult,
         AppleFileAccessHostApi,
         AppleOpenedFilesFlutterApi;

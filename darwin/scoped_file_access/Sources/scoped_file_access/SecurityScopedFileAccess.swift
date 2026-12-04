@@ -1,5 +1,22 @@
 import Foundation
 
+/// The Pigeon-generated enum crosses the Dart/native boundary as an `Int`.
+/// This exhaustive mapping converts it to the stable string id used by the
+/// coordinator's per-holder ledger. Adding a holder on the Dart side forces a
+/// new Swift case here, which makes this switch a compile error until handled.
+extension AppleAccessHolder {
+  var scopeHolderId: String {
+    switch self {
+    case .scanner: return "scanner"
+    case .playback: return "playback"
+    case .sharing: return "sharing"
+    case .writer: return "writer"
+    case .reader: return "reader"
+    case .fallback: return "default"
+    }
+  }
+}
+
 protocol BookmarkPersisting: AnyObject {
   func loadBookmarks() -> [String: Data]
   func saveBookmarks(_ bookmarks: [String: Data])
@@ -454,9 +471,9 @@ final class SecurityScopedFileAccessCoordinator {
   /// Long-lived holders (`scanner`, `playback`, `sharing`, `converter`, etc.) use
   /// idempotent path sets so Hot Restart or duplicate `begin` calls never leak counts.
   private static let transientHolders: Set<String> = [
-    "reader",
-    "writer",
-    SecurityScopedFileAccessCoordinator.defaultAccessHolder,
+    AppleAccessHolder.reader.scopeHolderId,
+    AppleAccessHolder.writer.scopeHolderId,
+    AppleAccessHolder.fallback.scopeHolderId,
   ]
 
   private enum HolderLeaseState {
@@ -498,7 +515,7 @@ final class SecurityScopedFileAccessCoordinator {
   private let stateQueue = DispatchQueue(label: "audio_core.security_scoped_file_access")
 
   /// 未声明 holder 的调用方（文件写入的临时授权、示例页等）。
-  static let defaultAccessHolder = "default"
+  static let defaultAccessHolder = AppleAccessHolder.fallback.scopeHolderId
 
   init(
     persistence: BookmarkPersisting = UserDefaultsBookmarkPersistence(),

@@ -1,3 +1,5 @@
+import '../apple_api.g.dart' as apple_api;
+
 /// Result of picking a directory, keeping user cancellation and system access
 /// denial distinguishable.
 class DirectoryPickResult {
@@ -95,10 +97,31 @@ enum ScopedAccessHolder {
   /// Stable identifier passed across platform channels.
   final String id;
 
+  /// Pigeon-side enum that crosses the Dart/native boundary. The exhaustive
+  /// switch makes adding a holder without updating native code a compile error.
+  apple_api.AppleAccessHolder get pigeon => switch (this) {
+    ScopedAccessHolder.scanner => apple_api.AppleAccessHolder.scanner,
+    ScopedAccessHolder.playback => apple_api.AppleAccessHolder.playback,
+    ScopedAccessHolder.sharing => apple_api.AppleAccessHolder.sharing,
+    ScopedAccessHolder.writer => apple_api.AppleAccessHolder.writer,
+    ScopedAccessHolder.reader => apple_api.AppleAccessHolder.reader,
+    ScopedAccessHolder.fallback => apple_api.AppleAccessHolder.fallback,
+  };
+
   /// Long-lived holders whose active path sets are reconciled atomically on the
   /// native side via `syncHolderPaths`.
   bool get isPersistent =>
       this == scanner || this == playback || this == sharing;
+
+  static ScopedAccessHolder fromWire(apple_api.AppleAccessHolder wire) =>
+      switch (wire) {
+        apple_api.AppleAccessHolder.scanner => ScopedAccessHolder.scanner,
+        apple_api.AppleAccessHolder.playback => ScopedAccessHolder.playback,
+        apple_api.AppleAccessHolder.sharing => ScopedAccessHolder.sharing,
+        apple_api.AppleAccessHolder.writer => ScopedAccessHolder.writer,
+        apple_api.AppleAccessHolder.reader => ScopedAccessHolder.reader,
+        apple_api.AppleAccessHolder.fallback => ScopedAccessHolder.fallback,
+      };
 
   /// Short-lived reference-counted holders used around individual I/O actions.
   bool get isTransient => !isPersistent;

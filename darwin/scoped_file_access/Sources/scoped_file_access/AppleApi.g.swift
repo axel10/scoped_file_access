@@ -188,6 +188,20 @@ private func nilOrValue<T>(_ value: Any?) -> T? {
 }
 
 
+/// Holder identity shared by Dart and Apple native code.
+///
+/// Pigeon generates the matching Swift enum, so adding or renaming a holder
+/// breaks compilation on both sides instead of silently breaking lease
+/// accounting. Keep the wire values in sync with [ScopedAccessHolder.id].
+enum AppleAccessHolder: Int, CaseIterable {
+  case scanner = 0
+  case playback = 1
+  case sharing = 2
+  case writer = 3
+  case reader = 4
+  case fallback = 5
+}
+
 /// Generated class from Pigeon that represents data sent in messages.
 struct AppleDirectoryPickResult: Hashable, CustomStringConvertible {
   var path: String? = nil
@@ -232,6 +246,12 @@ private class AppleApiPigeonCodecReader: FlutterStandardReader {
   override func readValue(ofType type: UInt8) -> Any? {
     switch type {
     case 129:
+      let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
+      if let enumResultAsInt = enumResultAsInt {
+        return AppleAccessHolder(rawValue: enumResultAsInt)
+      }
+      return nil
+    case 130:
       return AppleDirectoryPickResult.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
@@ -241,8 +261,11 @@ private class AppleApiPigeonCodecReader: FlutterStandardReader {
 
 private class AppleApiPigeonCodecWriter: FlutterStandardWriter {
   override func writeValue(_ value: Any) {
-    if let value = value as? AppleDirectoryPickResult {
+    if let value = value as? AppleAccessHolder {
       super.writeByte(129)
+      super.writeValue(value.rawValue)
+    } else if let value = value as? AppleDirectoryPickResult {
+      super.writeByte(130)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -274,9 +297,9 @@ protocol AppleFileAccessHostApi {
   func hasPersistentAccess(path: String) throws -> Bool
   func listPersistentAccessPaths() throws -> [String]
   func resolveBookmarkPath(path: String) throws -> String?
-  func beginScopedAccess(path: String, holder: String) throws -> Bool
-  func endScopedAccess(path: String, holder: String) throws
-  func syncHolderPaths(holder: String, paths: [String], generation: Int64) throws -> [String]
+  func beginScopedAccess(path: String, holder: AppleAccessHolder) throws -> Bool
+  func endScopedAccess(path: String, holder: AppleAccessHolder) throws
+  func syncHolderPaths(holder: AppleAccessHolder, paths: [String], generation: Int64) throws -> [String]
   func refreshActiveScopes() throws -> [String]
   func forceRefreshScope(path: String) throws -> Bool
   func getDirectoryDisplayName(path: String) throws -> String?
@@ -400,7 +423,7 @@ class AppleFileAccessHostApiSetup {
       beginScopedAccessChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
         let pathArg = args[0] as! String
-        let holderArg = args[1] as! String
+        let holderArg = args[1] as! AppleAccessHolder
         do {
           let result = try api.beginScopedAccess(path: pathArg, holder: holderArg)
           reply(wrapResult(result))
@@ -416,7 +439,7 @@ class AppleFileAccessHostApiSetup {
       endScopedAccessChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
         let pathArg = args[0] as! String
-        let holderArg = args[1] as! String
+        let holderArg = args[1] as! AppleAccessHolder
         do {
           try api.endScopedAccess(path: pathArg, holder: holderArg)
           reply(wrapResult(nil))
@@ -431,7 +454,7 @@ class AppleFileAccessHostApiSetup {
     if let api = api {
       syncHolderPathsChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
-        let holderArg = args[0] as! String
+        let holderArg = args[0] as! AppleAccessHolder
         let pathsArg = args[1] as! [String]
         let generationArg = args[2] as! Int64
         do {
