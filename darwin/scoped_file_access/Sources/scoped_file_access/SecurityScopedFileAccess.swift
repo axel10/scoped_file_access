@@ -707,19 +707,12 @@ final class SecurityScopedFileAccessCoordinator {
     let key = Self.key(for: url)
     var started = false
     stateQueue.sync {
-      if startedSecurityScope[key] != true {
-        guard scopeProvider.startAccessing(url) else {
-          #if DEBUG
-          NSLog("[ScopedFileAccess][DEBUG] startAccessing failed: scopeKey=%@ requestPath=%@ holder=%@", key, requestPath, holder)
-          #endif
-          markScopeStaleLocked(forKey: key, reason: "retainAccess:startFailed")
-          return
-        }
-        // 刷新失败后重开：把刷新前那次 start 的句柄配对归还（系统已回收时是 no-op），
-        // 否则每次重试都会叠一层引用计数。
-        releaseStaleURLIfNeededLocked(forKey: key)
-        activeAccessURLs[key] = url
-        startedSecurityScope[key] = true
+      guard acquireScopeLocked(forKey: key, url: url) else {
+        #if DEBUG
+        NSLog("[ScopedFileAccess][DEBUG] startAccessing failed: scopeKey=%@ requestPath=%@ holder=%@", key, requestPath, holder)
+        #endif
+        markScopeStaleLocked(forKey: key, reason: "retainAccess:startFailed")
+        return
       }
       var holders = activeAccessHolders[key] ?? [:]
       if Self.transientHolders.contains(holder) {
@@ -809,19 +802,14 @@ final class SecurityScopedFileAccessCoordinator {
 
       // 1. Acquire / retain all desired scopes FIRST.
       for (scopeKey, requestKeys) in desiredByScope {
-        if startedSecurityScope[scopeKey] != true {
-          guard let scopeURL = scopeURLByKey[scopeKey],
-                scopeProvider.startAccessing(scopeURL) else {
-            #if DEBUG
-            NSLog("[ScopedFileAccess][DEBUG] syncHolderPaths startAccessing failed: scopeKey=%@ holder=%@ gen=%lld", scopeKey, holder, generation)
-            #endif
-            markScopeStaleLocked(forKey: scopeKey, reason: "syncHolderPaths:startFailed")
-            failedPaths.append(contentsOf: rawPathsByScope[scopeKey] ?? [])
-            continue
-          }
-          releaseStaleURLIfNeededLocked(forKey: scopeKey)
-          activeAccessURLs[scopeKey] = scopeURL
-          startedSecurityScope[scopeKey] = true
+        guard let scopeURL = scopeURLByKey[scopeKey],
+              acquireScopeLocked(forKey: scopeKey, url: scopeURL) else {
+          #if DEBUG
+          NSLog("[ScopedFileAccess][DEBUG] syncHolderPaths startAccessing failed: scopeKey=%@ holder=%@ gen=%lld", scopeKey, holder, generation)
+          #endif
+          markScopeStaleLocked(forKey: scopeKey, reason: "syncHolderPaths:startFailed")
+          failedPaths.append(contentsOf: rawPathsByScope[scopeKey] ?? [])
+          continue
         }
 
         var holders = activeAccessHolders[scopeKey] ?? [:]
@@ -890,18 +878,8 @@ final class SecurityScopedFileAccessCoordinator {
       }
 
       stateQueue.sync {
-        guard activeAccessHolders[scopeKey] != nil else {
-          scopeProvider.stopAccessing(freshTarget)
-          return
-        }
-        // 这里已经新 start 了一次，旧的（无论是否 stale）都要归还，保持净计数不变。
-        if staleScopes.contains(scopeKey) {
-          releaseStaleURLIfNeededLocked(forKey: scopeKey)
-        } else if let oldURL = activeAccessURLs[scopeKey] {
-          scopeProvider.stopAccessing(oldURL)
-        }
-        activeAccessURLs[scopeKey] = freshTarget
-        startedSecurityScope[scopeKey] = true
+        // 上面已经新 start 了一次，旧的（无论是否 stale）都要归还，保持净计数不变。
+        replaceStartedScopeLocked(forKey: scopeKey, with: freshTarget)
       }
     }
 
@@ -933,19 +911,9 @@ final class SecurityScopedFileAccessCoordinator {
     }
 
     stateQueue.sync {
-      if activeAccessHolders[scopeKey] != nil {
-        if staleScopes.contains(scopeKey) {
-          releaseStaleURLIfNeededLocked(forKey: scopeKey)
-        } else if let oldURL = activeAccessURLs[scopeKey] {
-          scopeProvider.stopAccessing(oldURL)
-        }
-        activeAccessURLs[scopeKey] = target
-        startedSecurityScope[scopeKey] = true
-      } else {
-        // No active holders yet; verify it starts cleanly and leave acquisition
-        // to the caller's syncHolderPaths/beginScopedAccess so refcounts balance.
-        scopeProvider.stopAccessing(target)
-      }
+      // 无 holder 时由 replaceStartedScopeLocked 归还刚 start 的新 URL，
+      // 把获取权交回调用方的 syncHolderPaths/beginScopedAccess，保持引用计数平衡。
+      replaceStartedScopeLocked(forKey: scopeKey, with: target)
     }
     return true
   }
@@ -1132,6 +1100,41 @@ final class SecurityScopedFileAccessCoordinator {
       return
     }
     scopeProvider.stopAccessing(staleURL)
+  }
+
+  /// 首次获取作用域：仅当尚未 start 时才申请，stale 时归还旧句柄配对。
+  ///
+  /// 返回 false 表示 startAccessing 失败；调用方负责标记 stale 与记录失败路径，
+  /// 以保留各自的 DEBUG 日志来源。必须在 stateQueue 内调用。
+  @discardableResult
+  private func acquireScopeLocked(forKey key: String, url: URL) -> Bool {
+    guard startedSecurityScope[key] != true else { return true }
+    guard scopeProvider.startAccessing(url) else { return false }
+    releaseStaleURLIfNeededLocked(forKey: key)
+    activeAccessURLs[key] = url
+    startedSecurityScope[key] = true
+    return true
+  }
+
+  /// 刷新已 start 的作用域：调用方已成功 start 新 URL，这里归还旧句柄并登记新的。
+  ///
+  /// 旧句柄的归还方式取决于它是否 stale：stale 走配对归还，非 stale 直接 stop。
+  /// 若已无 holder，归还刚 start 的新 URL 并返回 false，把获取权交回调用方。
+  /// 必须在 stateQueue 内调用。
+  @discardableResult
+  private func replaceStartedScopeLocked(forKey key: String, with target: URL) -> Bool {
+    guard activeAccessHolders[key] != nil else {
+      scopeProvider.stopAccessing(target)
+      return false
+    }
+    if staleScopes.contains(key) {
+      releaseStaleURLIfNeededLocked(forKey: key)
+    } else if let oldURL = activeAccessURLs[key] {
+      scopeProvider.stopAccessing(oldURL)
+    }
+    activeAccessURLs[key] = target
+    startedSecurityScope[key] = true
+    return true
   }
 
   private func releaseAllAccessLocked(forKey key: String, reason: String = "releaseAll") {
